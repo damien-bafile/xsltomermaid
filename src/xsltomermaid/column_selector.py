@@ -129,6 +129,7 @@ class ColumnSelector(QWidget):
             self._sort.addItem(label, value)
         self._sort.currentIndexChanged.connect(self._on_sort_changed)
         self._keys_first = QCheckBox("PK, FK first")
+        self._keys_first.setChecked(True)  # keys on top unless the user unticks it
         self._keys_first.setToolTip(
             "Place primary-key columns, then foreign-key columns, above the "
             "other columns."

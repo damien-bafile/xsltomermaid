@@ -115,6 +115,7 @@ def test_dragging_columns_gives_the_table_its_own_order(monkeypatch):
     ])
     other = Table("dbo", "U", [Column("dbo", "U", 1, "z", "int"), Column("dbo", "U", 2, "y", "int")])
     selector = app_module.ColumnSelector()
+    selector._keys_first.setChecked(False)  # on by default; this checks the drag alone
     selector.show_table(table)
     changes = []
     selector.changed.connect(lambda: changes.append(1))
@@ -200,6 +201,7 @@ def test_column_sorting_preserves_selection_and_source(mode, keys_first, expecte
         Column("dbo", "Example", 4, "alpha", "bit"),
     ])
     selector = app_module.ColumnSelector()
+    selector._keys_first.setChecked(False)  # on by default; start from the source order
     selector.show_table(table)
     selector._tree.topLevelItem(0).setCheckState(0, app_module.Qt.Unchecked)
     selector._filter.setText("Id")
@@ -3667,7 +3669,7 @@ def test_a_saved_table_list_brings_back_columns_order_and_labels(tmp_path, monke
     cols._tree.setCurrentItem(cols._tree.topLevelItem(1))
     cols._move(-1)  # Customer gets its own order
     order = [r.text(0) for r in cols._rows()]
-    cols._keys_first.setChecked(True)
+    cols._keys_first.setChecked(False)  # on by default, so save the change
     window._diagram_view._on_bridge("label", '["Customer|Order|0", 90, 28, 19]')
     path = tmp_path / "list.toml"
     monkeypatch.setattr(app_module.QFileDialog, "getSaveFileName", lambda *a, **k: (str(path), ""))
@@ -3687,7 +3689,7 @@ def test_a_saved_table_list_brings_back_columns_order_and_labels(tmp_path, monke
     again._focus_table("Customer")
     assert [r.text(0) for r in again._columns._rows()] == order  # the dragged order
     assert again._columns._sort.currentData() == "dragged"
-    assert again._columns._keys_first.isChecked()
+    assert not again._columns._keys_first.isChecked()
     assert again._diagram_view.label_edits() == {"Customer|Order|0": [90.0, 28.0, 19.0]}
     again._diagram_view.cleanup()
     del app
@@ -3794,4 +3796,21 @@ def test_export_single_table_greys_out_moot_options(tmp_path, monkeypatch):
     # The bottom Export menu offers the same exporter.
     labels = [a.text() for a in window._export_btn.menu().actions()]
     assert "Export &tables and columns (CSV, JSON, Excel)…" in labels
+    del app
+
+
+def test_keys_are_listed_first_by_default():
+    from xsltomermaid.excel_to_mermaid import Column, Table
+
+    app = QApplication.instance() or QApplication([])
+    table = Table("dbo", "T", [
+        Column("dbo", "T", 1, "name", "varchar"),
+        Column("dbo", "T", 2, "ParentId", "int", foreign_key_reference="dbo.P.Id"),
+        Column("dbo", "T", 3, "Id", "int", is_primary_key=True),
+    ])
+    selector = app_module.ColumnSelector()
+    selector.show_table(table)
+    assert selector._keys_first.isChecked()
+    assert [c.name for c in selector.ordered_columns(table)] == ["Id", "ParentId", "name"]
+    assert [r.text(0) for r in selector._rows()] == ["Id", "ParentId", "name"]
     del app
