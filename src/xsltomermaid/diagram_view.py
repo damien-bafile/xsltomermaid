@@ -36,7 +36,7 @@ import xml.etree.ElementTree as ET
 class RenderStyle:
     """Visual/layout options passed to Mermaid's ``mermaid.initialize``.
 
-    These map onto Mermaid v10's global config and its ``er`` block, so changing
+    These map onto Mermaid's global config and its ``er`` block, so changing
     them only needs a re-render of the same diagram text (no regeneration).
     """
 
@@ -97,8 +97,9 @@ except ImportError:  # pragma: no cover - depends on PySide6-Addons being presen
 # a tiny bridge that needs no extra script (QWebChannel would need qwebchannel.js).
 _BRIDGE_PREFIX = "xsltomermaid:"
 # Mermaid's ER renderer gives each table's group the id
-# "entity-<our entity id>-<uuid>"; our ids are [0-9A-Za-z_] only.
-_ENTITY_GROUP_RE = re.compile(r"^entity-(.+)-[0-9a-f]{8}-[0-9a-f-]{27}$")
+# "<diagram id>-entity-<our entity id>-<n>"; our ids are [0-9A-Za-z_] only,
+# and the diagram prefix is optional here so the parser does not need it.
+_ENTITY_GROUP_RE = re.compile(r"^(?:.+?-)?entity-(.+)-(\d+)$")
 
 
 # Temp folders this app makes start with this; a run removes its own on exit.
@@ -126,7 +127,7 @@ def sweep_stale_temp_dirs(now: float | None = None) -> int:
 
 
 def entity_id_from_group(group_id: str) -> str | None:
-    """``"entity-Customer-7db3…"`` → ``"Customer"`` (None if it isn't one).
+    """``"erGraph1-entity-Customer-0"`` → ``"Customer"`` (None if not one).
 
     The result is the DOM key (see :func:`dom_entity_key`), not the id in the
     Mermaid text.
@@ -136,7 +137,7 @@ def entity_id_from_group(group_id: str) -> str | None:
 
 
 def dom_entity_key(entity_id: str) -> str:
-    """The name Mermaid puts in a table's ``entity-<name>-<uuid>`` group id.
+    """The name Mermaid puts in a table's ``entity-<name>-<n>`` group id.
 
     Mermaid drops underscores there, so ``hsl_dayrule`` is drawn as
     ``entity-hsldayrule-…``. Entity ids only hold letters, digits and
@@ -168,6 +169,7 @@ _APP_LIGHT_THEME = {
     "primaryTextColor": "#1f2328",
     "lineColor": "#6b7280",  # relationship lines: 4.8:1 on white
     "tertiaryColor": "#ffffff",  # relationship label boxes
+    "edgeLabelBackground": "#ffffff",  # Mermaid 12's edge-label box
     "attributeBackgroundColorOdd": "#ffffff",
     "attributeBackgroundColorEven": "#f6f7f9",
 }
@@ -176,13 +178,21 @@ _APP_LIGHT_THEME = {
 def _mermaid_config(style: RenderStyle) -> dict:
     """The ``mermaid.initialize`` config for a RenderStyle (theme + er block)."""
     app_light = style.theme == "default"
+    theme_vars = dict(_APP_LIGHT_THEME) if app_light else {}
+    # Mermaid 12's unified ER renderer takes its text size from the theme
+    # variable, not the `er.fontSize` block the old renderer used.
+    theme_vars["fontSize"] = f"{style.font_size}px"
     return {
         "startOnLoad": False,
         "securityLevel": "loose",
         "theme": "base" if app_light else style.theme,
-        **({"themeVariables": dict(_APP_LIGHT_THEME)} if app_light else {}),
+        "themeVariables": theme_vars,
         "maxTextSize": 2000000,
         "maxEdges": 10000,
+        # Mermaid 12's unified ER renderer emits HTML (foreignObject) labels by
+        # default. QtSvg (PNG/PDF export) cannot draw foreignObject, and the
+        # label move/rotate code needs real SVG text, so keep labels as SVG.
+        "htmlLabels": False,
         "er": {
             "layoutDirection": style.layout_direction,
             "entityPadding": style.entity_padding,
@@ -200,7 +210,7 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
     ``window.renderDiagram(text, config, background, canvas)`` re-initialises
     Mermaid with the given config and draws ``text`` into ``#container`` — which
     keeps the ``mermaid`` class so the SVG-export selector (``.mermaid svg``)
-    still finds it — without reloading the ~3 MB library. It sets
+    still finds it — without reloading the ~6 MB library. It sets
     ``window._mermaidDone`` / ``window._mermaidError`` for the poller, and a
     sequence number so a stale async result from a superseded render is ignored.
 
@@ -223,7 +233,7 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
   #container { margin: auto; font-family: "Trebuchet MS", Verdana, Arial, sans-serif; }
   /* The selected table: a glow that doesn't move the layout. Page CSS, so
      exports (which copy only inline attributes) never carry it. */
-  #container g[id^="entity-"] { cursor: pointer; }
+  #container g.node[id*="-entity-"] { cursor: pointer; }
   /* Highlights: blue for the selection (solid lines), orange for a picked
      reference and the rows it joins on (dashed lines), so the two differ by
      more than hue. Colours swap on a dark page (html.darkpage) to keep 3:1
@@ -231,19 +241,20 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
   :root { --sel: __SEL_L__; --ref: __REF_L__; }
   html.darkpage { --sel: __SEL_D__; --ref: __REF_D__; }
   #container g.xsel { filter: drop-shadow(0 0 2px var(--sel)) drop-shadow(0 0 4px var(--sel)); }
-  #container g.xsel > rect.entityBox { stroke: var(--sel) !important; stroke-width: 2px !important; }
+  #container g.xsel g.outer-path path:last-child { stroke: var(--sel) !important; stroke-width: 2px !important; }
   #container g.xref { filter: drop-shadow(0 0 2px var(--ref)) drop-shadow(0 0 4px var(--ref)); }
-  #container g.xref > rect.entityBox {
+  #container g.xref g.outer-path path:last-child {
     stroke: var(--ref) !important; stroke-width: 2px !important; stroke-dasharray: 6 3; }
   /* Relationship labels can be moved and rotated (page CSS: not exported). */
-  #container text.relationshipLabel, #container rect.relationshipLabelBox { cursor: move; }
-  #container rect.relationshipLabelBox.xlabel {
+  #container g.edgeLabel { cursor: move; }
+  #container g.edgeLabel.xlabel rect.background {
     stroke: var(--sel) !important; stroke-width: 1.5px !important; opacity: 1 !important; }
   #xlabelhandle { fill: var(--sel); stroke: #ffffff; stroke-width: 1.5px; cursor: grab; }
-  #container rect.xrow { fill: __ROWFILL__ !important; stroke: var(--sel) !important;
-    stroke-width: 2px !important; }
-  #container rect.xjoin { fill: __JOINFILL__ !important; stroke: var(--ref) !important;
-    stroke-width: 2px !important; stroke-dasharray: 4 2; }
+  #container g.xrow path:first-child { fill: __ROWFILL__ !important; }
+  #container g.xrow path:last-child { stroke: var(--sel) !important; stroke-width: 2px !important; }
+  #container g.xjoin path:first-child { fill: __JOINFILL__ !important; }
+  #container g.xjoin path:last-child { stroke: var(--ref) !important; stroke-width: 2px !important;
+    stroke-dasharray: 4 2; }
 </style>
 <script src="mermaid.min.js"></script>
 </head>
@@ -296,6 +307,13 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
       if (g.scrollIntoViewIfNeeded) g.scrollIntoViewIfNeeded(true);
     }
   };
+  // Find a table's group by its DOM key. Mermaid 12 prefixes ids with the
+  // diagram id and numbers them ("erGraph1-entity-Customer-0"); matching on
+  // the "-entity-<key>-" part works without knowing either.
+  function entityGroup(entityId) {
+    return document.querySelector('#container g.node[id*="-entity-' + entityId + '-"]')
+        || document.querySelector('#container g[id*="-entity-' + entityId + '-"]');
+  }
   // Mark a connected table in orange ("" clears). The view doesn't move: it
   // shows where the table is when it's on screen.
   window.markReference = function (entityId) {
@@ -303,57 +321,71 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
       g.classList.remove('xref');
     });
     if (!entityId) return false;
-    var g = document.querySelector('#container g[id^="entity-' + entityId + '-"]');
+    var g = entityGroup(entityId);
     if (g) g.classList.add('xref');
     return !!g;
   };
   window.selectEntityByName = function (entityId) {
-    var g = document.querySelector('#container g[id^="entity-' + entityId + '-"]');
+    var g = entityGroup(entityId);
     window.selectEntity(g ? g.id : '');
     return !!g;
   };
-  // A table's rows: Mermaid ids each cell's text "...-attr-<n>-<part>", the
-  // cell's rect just before it. Row n is found by its name cell's text.
+  // A table's rows: each attribute is drawn as g.label.attribute-* cells,
+  // with one g.row-rect-odd/even group per row behind them. Row n is found by
+  // its name cell's text; the row group at the same index is the background.
   function rowNumber(g, name) {
-    var texts = g.querySelectorAll('text[id$="-name"]');
-    for (var i = 0; i < texts.length; i++) {
-      var m = /-attr-([0-9]+)-name$/.exec(texts[i].id);
-      if (m && texts[i].textContent === name) return m[1];
+    var labels = g.querySelectorAll('g.label.attribute-name');
+    for (var i = 0; i < labels.length; i++) {
+      if (labels[i].textContent.trim() === name) return i;
     }
     return null;
   }
   function rowCells(g, n) {
-    var cells = [];
-    g.querySelectorAll('text[id*="-attr-' + n + '-"]').forEach(function (t) {
-      var r = t.previousElementSibling;
-      if (r && r.tagName === 'rect') cells.push(r);
-    });
-    return cells;
+    var rows = [];
+    for (var i = 0; i < g.children.length; i++) {
+      var c = g.children[i];
+      if (c.classList && (c.classList.contains('row-rect-odd') ||
+                          c.classList.contains('row-rect-even'))) rows.push(c);
+    }
+    return rows[n] ? [rows[n]] : [];
   }
   // Tint rows: cls is "xrow" or "xjoin"; rows is [[entityId, column], ...].
   // Rows not drawn (another table, or left out by Keys only) are skipped.
   window.markRows = function (cls, rows) {
-    document.querySelectorAll('#container rect.' + cls).forEach(function (r) {
+    document.querySelectorAll('#container g.' + cls).forEach(function (r) {
       r.classList.remove(cls);
     });
     (rows || []).forEach(function (pair) {
-      var g = document.querySelector('#container g[id^="entity-' + pair[0] + '-"]');
+      var g = entityGroup(pair[0]);
       var n = g && rowNumber(g, pair[1]);
-      if (!n) return;
+      if (n === null) return;
       // Outline only: bold text would overflow the cells Mermaid sized.
       rowCells(g, n).forEach(function (r) { r.classList.add(cls); });
     });
   };
-  // The column of the row under a click, from its cell's text id.
+  // The column of the row under a click, from the cell's (or row's) position.
   function clickedRow(target, g) {
-    var el = target.tagName === 'rect' ? target.nextElementSibling : target;
-    var m = el && el.id && /-attr-([0-9]+)-[a-z]+$/.exec(el.id);
-    if (!m) return '';
-    var name = g.querySelector('text[id$="-attr-' + m[1] + '-name"]');
-    return name ? name.textContent : '';
+    var lab = target.closest && target.closest('g.label');
+    var row = target.closest &&
+      target.closest('g.row-rect-odd, g.row-rect-even');
+    if (lab && (!g.contains(lab) ||
+        !/(^| )attribute-/.test(lab.getAttribute('class') || ''))) {
+      lab = null;
+    }
+    if (row && !g.contains(row)) row = null;
+    var box = lab || row;
+    if (!box) return '';
+    var r = box.getBoundingClientRect(), cy = r.top + r.height / 2;
+    var best = null, bestDist = Infinity;
+    g.querySelectorAll('g.label.attribute-name').forEach(function (n) {
+      var b = n.getBoundingClientRect(), d = Math.abs(b.top + b.height / 2 - cy);
+      if (d < bestDist) { bestDist = d; best = n; }
+    });
+    return best ? best.textContent.trim() : '';
   }
   function report(kind, event) {
-    var g = event.target.closest && event.target.closest('#container g[id^="entity-"]');
+    var g = event.target.closest &&
+      event.target.closest('#container g.node[id*="-entity-"], #container g[id*="-entity-"]');
     window.selectEntity(g ? g.id : '');
     var row = g ? clickedRow(event.target, g) : '';
     console.log('xsltomermaid:' + kind + ':' + (g ? g.id : '') + (row ? '|' + row : ''));
@@ -368,7 +400,7 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
   }
   function neighbour(from, key) {
     var groups = Array.prototype.slice.call(
-      document.querySelectorAll('#container g[id^="entity-"]'));
+      document.querySelectorAll('#container g.node[id*="-entity-"]'));
     if (!groups.length) return null;
     if (!from) return groups[0];
     var a = centre(from), best = null, bestScore = Infinity;
@@ -404,7 +436,7 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
     if (!entityId || !svg) return false;
     var r = svg.getBoundingClientRect();
     if (r.width <= window.innerWidth && r.height <= window.innerHeight) return false;
-    var g = document.querySelector('#container g[id^="entity-' + entityId + '-"]');
+    var g = entityGroup(entityId);
     if (!g) return false;
     // A table taller than the view shows its title first, not its middle.
     var tall = g.getBoundingClientRect().height > window.innerHeight - 24;
@@ -419,19 +451,22 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
   window._labelKeys = [];
   window._labelEdits = {};
   var _lab = null, _drag = null;
-  function labelParts(t) {
-    var r = t.previousElementSibling;
-    return (r && r.tagName === 'rect' && r.classList.contains('relationshipLabelBox')) ? [r, t] : [t];
-  }
   function labelKey(t) {
     // By position, not id: Mermaid keeps counting rel<n> across renders.
-    var all = document.querySelectorAll('#container text.relationshipLabel');
+    var all = document.querySelectorAll('#container g.edgeLabel');
     var n = Array.prototype.indexOf.call(all, t);
-    return window._labelKeys[n] || t.id;
+    return window._labelKeys[n] || t.getAttribute('data-id') || '';
   }
   function labelCentre(t) {
-    var b = t.getBBox();  // untransformed: the label's own centre
-    return { x: b.x + b.width / 2, y: b.y + b.height / 2, w: b.width };
+    var svg = t.ownerSVGElement;
+    var r = t.getBoundingClientRect();
+    var m = svg.getScreenCTM();
+    var p = svg.createSVGPoint();
+    p.x = r.left + r.width / 2;
+    p.y = r.top + r.height / 2;
+    var c = p.matrixTransform(m.inverse());
+    var scale = Math.hypot(m.a, m.b) || 1;
+    return { x: c.x, y: c.y, w: r.width / scale };
   }
   // The text never reads upside down: past 90 degrees either way it turns
   // half a turn, so it reads left-to-right or bottom-to-top. The handle keeps
@@ -444,18 +479,25 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
   }
   window.uprightAngle = upright;
   function applyLabel(t, e) {
-    var c = labelCentre(t);
+    var base = t.getAttribute('data-xbase');
+    if (base === null) {
+      base = t.getAttribute('transform') || '';
+      t.setAttribute('data-xbase', base);
+    }
+    // The group's own translate puts its origin at the label's centre, so the
+    // drag/rotate transform can be appended and rotate around (0, 0).
     var on = e && (e.a || e.dx || e.dy);
-    var tf = on ? 'translate(' + (e.dx || 0) + ',' + (e.dy || 0) + ') rotate(' +
-      upright(e.a) + ',' + c.x + ',' + c.y + ')' : '';
-    labelParts(t).forEach(function (el) {
-      if (on) el.setAttribute('transform', tf); else el.removeAttribute('transform');
-    });
+    var tf = base;
+    if (on) {
+      tf += ' translate(' + (e.dx || 0) + ',' + (e.dy || 0) + ') rotate(' +
+        upright(e.a) + ')';
+    }
+    if (tf) t.setAttribute('transform', tf); else t.removeAttribute('transform');
   }
   window.setLabelEdits = function (keys, edits) {
     window._labelKeys = keys || [];
     window._labelEdits = edits || {};
-    document.querySelectorAll('#container text.relationshipLabel').forEach(function (t) {
+    document.querySelectorAll('#container g.edgeLabel').forEach(function (t) {
       applyLabel(t, window._labelEdits[labelKey(t)]);
     });
     placeHandle();
@@ -483,18 +525,13 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
       el.classList.remove('xlabel');
     });
     _lab = t;
-    if (t) labelParts(t).forEach(function (el) { el.classList.add('xlabel'); });
+    if (t) t.classList.add('xlabel');
     placeHandle();
   }
   window.clearLabelSelection = function () { selectLabel(null); };
   function labelFrom(target) {
-    if (!target || !target.classList) return null;
-    if (target.classList.contains('relationshipLabel')) return target;
-    if (target.classList.contains('relationshipLabelBox')) {
-      var t = target.nextElementSibling;
-      return t && t.classList.contains('relationshipLabel') ? t : null;
-    }
-    return null;
+    return (target && target.closest &&
+            target.closest('#container g.edgeLabel')) || null;
   }
   function svgPoint(ev) {
     var svg = document.querySelector('#container svg');
@@ -1784,8 +1821,11 @@ class DiagramView(QWidget):
         # the element as an attribute, which QtSvg does honour. Theme-agnostic,
         # and it also makes the exported .svg render correctly in weak viewers.
         #
-        # Two more QtSvg gaps are patched here:
-        #  * Relationship-label boxes are filled by a `.relationshipLabelBox{
+        # Several more QtSvg gaps are patched here:
+        #  * Mermaid 12 labels carry empty background rects and tspan y/dy
+        #    offsets (including `em` units) that QtSvg mishandles. Drop the
+        #    empty rects and flatten each label line into its own <text>.
+        #  * Relationship-label boxes are filled by a `.edgeLabel .background{
         #    fill:hsl(...)}` CSS rule. QtSvg applies the class but can't parse
         #    hsl(), so it falls back to a dark fill (a dark redaction bar in
         #    light exports). An inline `style` fill wins over the stylesheet, so
@@ -1805,12 +1845,50 @@ class DiagramView(QWidget):
             # The view's fit sets inline width/height; the file keeps its own.
             "s.style.removeProperty('width');s.style.removeProperty('height');"
             "function skip(v){return !v||v==='none'||v==='transparent'||v==='rgba(0, 0, 0, 0)';}"
+            # Mermaid 12 emits empty background rects inside each entity label
+            # (they have no width/height, so browsers draw nothing). QtSvg
+            # treats the missing size as "fill the viewport" and paints dark
+            # bars behind the text; drop them from the export.
+            "Array.prototype.forEach.call(s.querySelectorAll('g.label rect.background'),"
+            "function(r){if(!r.getAttribute('width')&&!r.getAttribute('height'))r.remove();});"
+            # QtSvg ignores tspan x/y/dy (and em units), so Mermaid 12's label
+            # lines would all pile onto the text's base y. Flatten each laid-out
+            # line into its own <text> at the position Chromium gave it.
+            "function flattenTexts(root){"
+            "var ts=root.querySelectorAll('text');"
+            "Array.prototype.forEach.call(ts,function(t){"
+            "var lines=t.querySelectorAll('tspan.text-outer-tspan');"
+            "if(!lines.length)return;"
+            "Array.prototype.forEach.call(lines,function(line){"
+            "if(!line.textContent.trim())return;"
+            "var b=line.getBBox();"
+            "var nt=document.createElementNS(root.namespaceURI,'text');"
+            "var anchor=line.getAttribute('text-anchor')||"
+            "t.getAttribute('text-anchor')||getComputedStyle(t).textAnchor||'start';"
+            "var x=anchor==='middle'?b.x+b.width/2:"
+            "anchor==='end'?b.x+b.width:b.x;"
+            "nt.setAttribute('x',x.toFixed(2));"
+            "nt.setAttribute('y',(b.y+b.height*0.8).toFixed(2));"
+            "nt.setAttribute('text-anchor',anchor);"
+            "nt.textContent=line.textContent;"
+            "t.parentNode.insertBefore(nt,t);});"
+            "t.parentNode.removeChild(t);});}"
+            "flattenTexts(s);"
             "var els=s.querySelectorAll('text,tspan,path,rect,circle,ellipse,line,polygon,polyline');"
             "for(var i=0;i<els.length;i++){var el=els[i],cs=getComputedStyle(el);"
+            # Computed values are resolved to rgb() by Chromium; use them even
+            # when the SVG carries an attribute, because Mermaid 12 writes
+            # hsl() fills that QtSvg can't parse (they render black).
             "['fill','stroke'].forEach(function(p){var v=cs.getPropertyValue(p);"
-            "if(!skip(v)&&!el.getAttribute(p))el.setAttribute(p,v);});}"
+            "if(!skip(v)&&v.indexOf('url(')!==0)el.setAttribute(p,v);});"
+            # QtSvg ignores the stylesheet's font rules; without them the text
+            # falls back to a font that may not have the glyphs (boxes). Write
+            # the computed font onto the text nodes as attributes.
+            "if(el.tagName==='text'||el.tagName==='tspan'){"
+            "['font-family','font-size','font-weight','font-style'].forEach(function(p){"
+            "var v=cs.getPropertyValue(p);if(v&&!el.getAttribute(p))el.setAttribute(p,v);});}}"
             "var bg=getComputedStyle(document.body).backgroundColor;if(skip(bg))bg='';"
-            "Array.prototype.forEach.call(s.querySelectorAll('.relationshipLabelBox'),"
+            "Array.prototype.forEach.call(s.querySelectorAll('g.edgeLabel rect.background'),"
             "function(b){b.style.setProperty('opacity','1');"
             "b.style.setProperty('fill',bg||'none');});"
             "var offs={};"

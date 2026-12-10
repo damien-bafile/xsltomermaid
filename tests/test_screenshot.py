@@ -723,9 +723,8 @@ def test_diagram_screenshot(tmp_path):
     # in current_svg() overrides that. See current_svg().
     import re
 
-    boxes = re.findall(
-        r'<rect[^>]*class="[^"]*relationshipLabelBox[^"]*"[^>]*>', text
-    )
+    boxes = re.findall(r'<rect[^>]*class="background"[^>]*>', text)
+    boxes = [b for b in boxes if "fill:" in b]
     assert boxes, "expected relationship-label boxes in the rendered SVG"
     assert all("style=" in b and "fill" in b for b in boxes), (
         "relationship-label boxes need an inline style fill so QtSvg doesn't "
@@ -740,11 +739,20 @@ def test_diagram_screenshot(tmp_path):
         "centred text must drop dominant-baseline:middle so QtSvg positions it "
         "correctly"
     )
-    assert re.search(r'class="[^"]*entityLabel[^"]*"', text), (
+    assert re.search(r'class="label attribute-name"', text), (
         "expected entity (cell) labels in the rendered SVG"
     )
-    assert re.search(r'class="[^"]*relationshipLabel[^"]*"', text), (
+    assert re.search(r'class="edgeLabel"', text), (
         "expected relationship labels in the rendered SVG"
+    )
+    # QtSvg cannot lay out tspan y/dy offsets: current_svg() turns each label
+    # line into its own <text>. Also check the QtSvg-safe inline colours/fonts.
+    assert "text-outer-tspan" not in text, (
+        "label lines must be flattened to <text> for QtSvg"
+    )
+    assert "font-family=" in text, "text needs an inline font for QtSvg"
+    assert 'fill="hsl(' not in text and 'stroke="hsl(' not in text, (
+        "hsl() colours must be resolved to rgb() for QtSvg"
     )
 
     window._diagram_view.cleanup()
@@ -1737,9 +1745,9 @@ def test_details_panel_state_is_remembered():
 def test_entity_group_ids_parse_back_to_table_ids():
     from xsltomermaid.diagram_view import entity_id_from_group
 
-    assert entity_id_from_group("entity-Customer-7db3a251-ee0f-5d85-b53f-42db636cc6f9") == "Customer"
+    assert entity_id_from_group("erGraph1-entity-Customer-0") == "Customer"
     assert entity_id_from_group(
-        "entity-msdyn_resourcerequirement-3ec22774-e93b-529c-bc12-1dfdb28f8e64"
+        "erGraph12-entity-msdyn_resourcerequirement-3"
     ) == "msdyn_resourcerequirement"
     assert entity_id_from_group("") is None
     assert entity_id_from_group("node-1") is None
@@ -1762,7 +1770,7 @@ def test_clicking_a_table_in_the_diagram_selects_it(tmp_path):
 
     def click(kind):
         view._view.page().runJavaScript(
-            "var g=document.querySelector('#container g[id^=\"entity-OrderLine-\"]');"
+            "var g=document.querySelector('#container g.node[id*=\"-entity-OrderLine-\"]');"
             f"g.dispatchEvent(new MouseEvent('{kind}', {{bubbles: true}}));"
         )
 
@@ -2888,7 +2896,7 @@ def test_clicking_a_table_with_underscores_opens_it():
     window._selector.set_ready(True)
     window._selector.check_tables(["hsl_dayrule", "hsl_dayrulegroup"])
     window._render_selection()
-    group = "entity-hsldayrule-ead42477-c0aa-545e-ab0c-1307fce3a23c"
+    group = "erGraph1-entity-hsldayrule-0"
     assert entity_id_from_group(group) == dom_entity_key("hsl_dayrule") == "hsldayrule"
     window._on_entity_clicked(entity_id_from_group(group), False)
     assert window._columns.current_table() == "hsl_dayrule"
@@ -2971,7 +2979,7 @@ def test_rows_are_tinted_for_a_column_a_reference_and_a_clicked_row(monkeypatch)
     from xsltomermaid.diagram_view import _shell_html
     from xsltomermaid.excel_to_mermaid import Column, Relationship, Schema, Table
 
-    assert "window.markRows" in _shell_html() and "rect.xrow" in _shell_html()
+    assert "window.markRows" in _shell_html() and "g.xrow" in _shell_html()
     tables = [
         Table("dbo", "hsl_dayrule", [Column("dbo", "hsl_dayrule", 1, "hsl_dayruleid", "guid", is_primary_key=True),
                                      Column("dbo", "hsl_dayrule", 2, "grp id", "guid",
@@ -2993,7 +3001,7 @@ def test_rows_are_tinted_for_a_column_a_reference_and_a_clicked_row(monkeypatch)
     assert marks[-1] == ("xjoin", [("hsldayrule", "grp_id"), ("hsldayrulegroup", "hsl_dayrulegroupid")])
     # As the page reports it: the group id, then the row's drawn name.
     window._diagram_view._on_bridge(
-        "click", "entity-hsldayrulegroup-b3ec03d0-e4d3-5073-9de2-9b9ddd885256|hsl_dayrulegroupid"
+        "click", "erGraph1-entity-hsldayrulegroup-1|hsl_dayrulegroupid"
     )
     assert window._columns.current_table() == "hsl_dayrulegroup"
     assert window._columns._tree.currentItem().text(0) == "hsl_dayrulegroupid"
@@ -3055,7 +3063,9 @@ def test_diagram_theme_follows_a_live_switch_until_the_user_picks_one(monkeypatc
 
     light = _mermaid_config(RenderStyle(theme="default"))
     assert light["theme"] == "base" and light["themeVariables"]["primaryColor"] == "#eef1f5"
-    assert "themeVariables" not in _mermaid_config(RenderStyle(theme="dark"))
+    assert light["themeVariables"]["fontSize"] == "12px"
+    dark = _mermaid_config(RenderStyle(theme="dark"))
+    assert dark["theme"] == "dark" and dark["themeVariables"] == {"fontSize": "12px"}
 
     app = QApplication.instance() or QApplication([])
     app.setPalette(theme._light_palette(app))
