@@ -343,6 +343,14 @@ def test_options_default_matches_bare_call():
     assert generate_mermaid(schema) == generate_mermaid(schema, DiagramOptions())
 
 
+def test_options_layout_direction_is_written_as_a_direction_statement():
+    schema = build_schema(SAMPLE_ROWS)
+    assert generate_mermaid(schema).splitlines()[1].strip() == "direction TB"
+    for direction in ("LR", "RL", "BT"):
+        text = generate_mermaid(schema, DiagramOptions(layout_direction=direction))
+        assert text.splitlines()[1].strip() == f"direction {direction}"
+
+
 def test_options_hide_relationship_labels():
     schema = build_schema(SAMPLE_ROWS)
     text = generate_mermaid(schema, DiagramOptions(show_rel_labels=False))
@@ -540,7 +548,7 @@ def test_names_that_clean_to_the_same_diagram_id_get_their_own():
     schema = build_schema(rows)
     ids = mermaid_entity_ids(schema)
     assert len(ids) == 4 and set(ids.values()) == {t.name for t in schema.tables}
-    # Unique even as Mermaid draws them (underscores dropped from group ids).
+    # Unique even if a Mermaid version drops underscores from group ids.
     assert len({i.replace("_", "").lower() for i in ids}) == 4
     text = generate_mermaid(schema)
     assert sum(1 for line in text.splitlines() if line.rstrip().endswith("{")) == 4

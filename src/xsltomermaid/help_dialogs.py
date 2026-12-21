@@ -30,11 +30,16 @@ def show_format_help(parent) -> None:
 def show_shortcuts_help(parent) -> None:
     """Help › Keyboard shortcuts, in one place."""
     rows = [
+        ("Ctrl+N", "New project"),
+        ("Ctrl+Shift+O", "Open a project"),
+        ("Ctrl+S / Ctrl+Shift+S", "Save project / save project as"),
         ("Ctrl+O", "Open a spreadsheet"),
         ("Ctrl+W", "Close it and go back to the start screen"),
+        ("Ctrl+L", "Load a .toml table list"),
+        ("Ctrl+Shift+M", "Save the Mermaid source (.mmd)"),
         ("Ctrl+M", "Switch between the diagram and the map"),
         ("Ctrl+J", "Open or close the Query designer"),
-        ("Ctrl+I / Ctrl+1–6", "Show the Details panel / one of its views"),
+        ("Ctrl+I / Ctrl+1–7", "Show the Details panel / one of its views"),
         ("Ctrl+F", "Find tables by name or column (fuzzy)"),
         ("F5 or Ctrl+Enter", "Draw the ticked tables"),
         ("Esc", "Stop drawing; in the diagram or map, clear the selection"),
@@ -43,7 +48,7 @@ def show_shortcuts_help(parent) -> None:
         ("Alt+K", "Keys only"),
         ("Ctrl+E", "Export"),
         ("Ctrl+Shift+E", "Export the ticked tables and columns (CSV, JSON, Excel)"),
-        ("Ctrl+Shift+C / Ctrl+Shift+Q", "Copy the Mermaid / the SQL query"),
+        ("Ctrl+Shift+C / Ctrl+Shift+Q / Ctrl+Shift+F", "Copy the Mermaid / SQL / FetchXML query"),
         ("Ctrl+= / Ctrl+- / Ctrl+0", "Zoom in / out / 100%"),
         ("Diagram: arrows, Enter", "Move between tables, open one"),
         ("Map: drag, Ctrl+click", "Select a region, add or remove a table"),

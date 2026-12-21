@@ -837,6 +837,46 @@ class TableSelector(QWidget):
     def selected_tables(self) -> list[str]:
         return [item.text() for item in self._items() if item.checkState() == Qt.Checked]
 
+    def project_state(self) -> dict:
+        """The list's search/filter/sort choices, for a project file."""
+        return {
+            "search": self._filter.text(),
+            "prefix": self._prefix.currentData(),
+            "ticked_only": self._ticked_only.isChecked(),
+            "hide_unconnected": self._hide_unconnected.isChecked(),
+            "sort": self._sort.currentData(),
+        }
+
+    def restore_project_state(self, state: dict):
+        """Apply saved search/filter choices without emitting tick changes."""
+        if not isinstance(state, dict):
+            return
+        blocked = []
+        for widget in (self._filter, self._prefix, self._ticked_only,
+                       self._hide_unconnected, self._sort):
+            blocked.append((widget, widget.blockSignals(True)))
+        search = state.get("search")
+        if isinstance(search, str):
+            self._filter.setText(search)
+        prefix = state.get("prefix")
+        index = self._prefix.findData(prefix)
+        if index >= 0:
+            self._prefix.setCurrentIndex(index)
+        for key, widget in (
+            ("ticked_only", self._ticked_only),
+            ("hide_unconnected", self._hide_unconnected),
+        ):
+            value = state.get(key)
+            if isinstance(value, bool):
+                widget.setChecked(value)
+        sort = state.get("sort")
+        index = self._sort.findData(sort)
+        if index >= 0:
+            self._sort.setCurrentIndex(index)
+        for widget, previous in blocked:
+            widget.blockSignals(previous)
+        self._run_search()
+
     def check_tables(self, names) -> int:
         """Tick the listed tables (by name, case-insensitive), additively.
 

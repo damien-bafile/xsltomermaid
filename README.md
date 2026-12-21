@@ -4,7 +4,7 @@ A Windows/Linux/macOS desktop app (Qt / PySide6): **drag in a spreadsheet that
 describes a database, get an entity-relationship diagram of it.** It renders
 offline with a bundled Mermaid, copes with very large schemas (a 1,772-table
 Dynamics 365 export can be explored as a map of clusters), and exports to Draw.io,
-Excalidraw, PDF, PNG, SVG, Mermaid and T-SQL.
+Excalidraw, PDF, PNG, SVG, Mermaid, T-SQL and FetchXML.
 
 ## Download
 
@@ -44,13 +44,19 @@ this export.
 3. **Read the diagram** in the centre. It redraws a moment after you tick or
    untick tables or columns.
 4. **Check the details** in the panel on the right: the selected table, the
-   rows that were read, the column picker, the Mermaid source and a SQL query.
-5. **Export** with the **Export** button, or copy the Mermaid or SQL.
+   rows that were read, the column picker, the Mermaid source, a SQL query and
+   a Dataverse FetchXML query.
+5. **Export** with the **Export** button, or copy the Mermaid, SQL or FetchXML.
 
 ## Features
 
 ### The workspace
 
+- **Projects (`.xsmproj`)** save the workbook link, ticked tables, hidden
+  columns and their order, moved relationship labels, the Query design, diagram
+  options and the open view. **File → Save Project** (Ctrl+S) writes one;
+  **File → Open Project** reopens the workbook and applies the saved workspace.
+  The workbook itself is referenced, not copied into the project.
 - **The diagram is the centre of the window**, fitted to the view (enlarged up
   to 150% when small, scrolling below 85% so text stays readable (10 px or more)) and centred.
   The strip underneath shows the render status and **− / % / + / Fit** zoom
@@ -68,9 +74,12 @@ this export.
   diagram focused, the **arrow keys** move between tables and **Esc** clears.
 - **The options bar** has Orientation (Left → Right by default), Relationship
   labels and *Keys only*. **More** adds the theme, the canvas background (the
-  view only; exports have their own), spacing, font size, fit to view, notes, a
-  schema-name prefix, and *Hide audit and system links*. The app follows a
-  light/dark switch while it's open.
+  view only; exports have their own), spacing, font size, fit to view, notes,
+  label backgrounds, a schema-name prefix, and *Hide audit and system links*.
+  Themes include **Monadelphous** and **Monadelphous Dark**, drawn with the
+  2025 brand palette (signature red, steel blue, concrete and beige). They are
+  the default pair and follow the OS light/dark switch. The app uses Segoe UI,
+  the brand's system font.
 - **Selections over 60 tables** don't redraw on every tick. They show *Out of
   date* until you press **Draw N tables** (F5), which turns blue while they wait. If Mermaid can't draw a
   diagram, its error message is shown on the canvas.
@@ -146,15 +155,15 @@ to copy into SQL Server, Synapse or Fabric.
 - **Audit and system links are hidden automatically** when they make up more
   than 30% of all links (about 70% in a typical Dynamics export). These are
   `createdby`, `modifiedby`, the `owning…` columns, `organizationid` and
-  `transactioncurrencyid`. It's one setting for the map, diagram, SQL and
-  exports, and *Keys only* then leaves those columns out too. A chip under
+  `transactioncurrencyid`. It's one setting for the map, diagram, SQL, FetchXML
+  and exports, and *Keys only* then leaves those columns out too. A chip under
   the diagram says so; click it to show them.
 - **Dynamics system columns are hidden automatically** when they're over 20%
   of all columns (49% in a typical Dynamics export): bookkeeping columns
   (`importsequencenumber`, `overriddencreatedon`, time-zone and solution
   columns), the `…name` / `…yominame` copies of a lookup or choice, and
   `…_base` currency copies. Keys are always kept. They leave the diagram (each
-  table says "+N system columns hidden") and the SQL, and are greyed in the
+  table says "+N system columns hidden") and the SQL and FetchXML, and are greyed in the
   Columns view;
   a chip under the diagram, or **More → Hide system columns**, shows them.
 - **Wide tables:** drawing tables that average more than 50 columns switches
@@ -195,7 +204,7 @@ to copy into SQL Server, Synapse or Fabric.
 
 ### The Details panel
 
-Closed by default; open it with **Details**, **Ctrl+I**, or **Ctrl+1–6** for a
+Closed by default; open it with **Details**, **Ctrl+I**, or **Ctrl+1–7** for a
 specific view. Columns and Links show the selected table; until one is
 selected, they say how to pick one.
 
@@ -206,6 +215,7 @@ selected, they say how to pick one.
 | **Links** | Every table the selected one has foreign keys to or is targeted by foreign keys from: one row per table with its foreign-key columns inline ("account (itself) · masterid, parentaccountid +2"); expand a row for one row per key. Each has **Add** (or Space), or ● when it's already in the diagram. Every count is of tables and matches the table list: audit and system links are folded into their own group, and a link from a table to itself is listed once. *Also show tables linked through another table* adds the tables one more link away, grouped "through" the table between; their **Add** ticks both. A filter finds a table or column. Selecting a row glows that table orange in the diagram (beside the selected table's blue) when it's drawn, and tints the rows they join on. Enter opens its columns and Shift+Enter its links, as in Tables. A table with no relationships says so. |
 | **Mermaid** | The generated `erDiagram` source, syntax-coloured. |
 | **SQL** | A syntax-coloured T-SQL `SELECT` over the diagram's tables, joined on their foreign keys (composite keys included). Choose the start table, `INNER` or `LEFT` joins and a `TOP (n)` limit. Names are bracketed only where T-SQL needs it (**Quote all names** brackets every one). For Dynamics data, **Latest version only** keeps each record's newest row in a Synapse Link or Fabric copy (by `versionnumber`, without `IsDelete` rows), and **Active records only** keeps `statecode = 0`, each applied per table where it fits. Anything that can't be a clean join (a second foreign key between the same tables, a self-reference, a table with no path) is written as a `--` comment. |
+| **FetchXML** | A syntax-coloured Dataverse FetchXML `<fetch>` query over the diagram's tables, linked on their foreign keys with nested `<link-entity>` elements (inner or outer). Choose the start table and a `top` limit (up to 5,000). **Active records only** adds `statecode = 0` to every table that has one. Anything FetchXML can't express cleanly (a composite key's extra columns, unknown join columns, a self-reference, a table with no path) is written as an XML comment. FetchXML is for Dataverse itself; the SQL view's *Latest version only* is for Synapse Link / Fabric copies and isn't needed here. |
 | **Data** | The rows read from the spreadsheet, sortable by column. Before a file loads, it explains the expected format. |
 
 ### Exporting
@@ -246,6 +256,8 @@ selected, they say how to pick one.
 
 | Keys | Action |
 |---|---|
+| Ctrl+N | New project (close the current workbook) |
+| Ctrl+Shift+O | Open a project |
 | Ctrl+O | Open a spreadsheet |
 | Ctrl+F | Find tables (by name or column) |
 | F5 · Ctrl+Enter | Draw the ticked tables now |
@@ -256,14 +268,15 @@ selected, they say how to pick one.
 | Ctrl+M | Switch between diagram and map |
 | Ctrl+J | Open or close the Query designer |
 | Ctrl+I | Show or hide the Details panel |
-| Ctrl+1 … Ctrl+6 | Details: Tables · Columns · Links · Mermaid · SQL · Data |
+| Ctrl+1 … Ctrl+7 | Details: Tables · Columns · Links · Mermaid · SQL · FetchXML · Data |
 | Alt+Left · Alt+Right | Details: back and forward through the tables shown |
 | Ctrl++ · Ctrl+- · Ctrl+0 | Zoom in · out · true 100% (until **Fit**) |
 | Arrows · Enter | Move between tables · open one (diagram or map) |
 | Ctrl+E | Export the diagram |
 | Ctrl+Shift+E | Export the ticked tables and columns (CSV, JSON, Excel) |
-| Ctrl+Shift+C · Ctrl+Shift+Q | Copy Mermaid · copy SQL |
-| Ctrl+S · Ctrl+L | Save as `.mmd` · load a table list |
+| Ctrl+Shift+C · Ctrl+Shift+Q · Ctrl+Shift+F | Copy Mermaid · copy SQL · copy FetchXML |
+| Ctrl+S · Ctrl+Shift+S | Save project · save project as |
+| Ctrl+Shift+M · Ctrl+L | Save as `.mmd` · load a table list |
 | Ctrl+Q | Exit |
 
 Most controls also have an Alt+letter mnemonic, shown underlined.
@@ -282,6 +295,13 @@ uv run xsltomermaid sample_schema.xlsx   # open a file on startup
 
 With plain pip, use `pip install .`. `pip install -r requirements.txt` installs
 only the runtime dependencies, without the command-line entry points.
+
+On Windows, add the app to the Start menu with:
+
+```bash
+just shortcut             # link to a dist build if present, else the .venv
+just uninstall-shortcut   # remove the entry
+```
 
 ## Command line and headless use
 
@@ -309,6 +329,7 @@ QtSvg for PNG.
 
 ```mermaid
 erDiagram
+    direction TB
     Customer ||--o{ Order : "CustomerID"
 
     Customer {
@@ -332,8 +353,10 @@ erDiagram
 | `src/xsltomermaid/excel_to_mermaid.py` | The core: read the sheet, build the schema model, emit Mermaid. No Qt. |
 | `src/xsltomermaid/schema_map.py` | Clusters and lays out a whole schema for the map. No Qt. |
 | `src/xsltomermaid/sql_query.py` | Writes the T-SQL `SELECT … JOIN` for the SQL view. No Qt. |
+| `src/xsltomermaid/fetchxml_query.py` | Writes the FetchXML query for the FetchXML view. No Qt. |
 | `src/xsltomermaid/query_model.py` | A query designed by hand (tables, joins, nested filters, output columns) and its T-SQL. No Qt. |
 | `src/xsltomermaid/selection_preset.py` | Reads and writes `.toml` table-list presets. No Qt. |
+| `src/xsltomermaid/project.py` | Reads and writes `.xsmproj` project files. No Qt. |
 | `src/xsltomermaid/schema_export.py` | Writes the ticked tables and columns as CSV, JSON or Excel. No Qt. |
 | `src/xsltomermaid/schema_export_dialog.py` | The options asked before that export. |
 | `src/xsltomermaid/updates.py` | Checks the GitHub API for a newer release. No Qt. |
@@ -345,8 +368,9 @@ erDiagram
 | `src/xsltomermaid/options_bar.py` | The diagram options bar. |
 | `src/xsltomermaid/map_view.py` | The schema map (`QGraphicsView`). |
 | `src/xsltomermaid/query_designer.py` | The Query view: table cards, joins, output columns, undo and the designed SQL. |
+| `src/xsltomermaid/fetchxml_tab.py` | The Details panel's FetchXML view, with its options and syntax-coloured query. |
 | `src/xsltomermaid/query_filters.py` | The Query view's Filters tab: nested condition groups, moved by drag and drop. |
-| `src/xsltomermaid/highlight.py` | Syntax colouring for the SQL and Mermaid text (`QSyntaxHighlighter`). |
+| `src/xsltomermaid/highlight.py` | Syntax colouring for the SQL, FetchXML and Mermaid text (`QSyntaxHighlighter`). |
 | `src/xsltomermaid/diagram_view.py` | Renders Mermaid in a `QWebEngineView`; SVG/PNG/PDF/Draw.io/Excalidraw export. |
 | `src/xsltomermaid/widgets.py` | Small pieces: drop area, status line, render status, data model, workers. |
 | `src/xsltomermaid/theme.py` | Colours, light/dark palettes, button styles, drawn status icons. |
@@ -356,8 +380,9 @@ erDiagram
 | `src/xsltomermaid/__init__.py` | `__version__`, the single source of the app version. |
 | `src/xsltomermaid/vendor/mermaid.min.js` | Bundled Mermaid (MIT), so rendering works offline. |
 | `src/xsltomermaid/assets/` | Application icons. |
-| `tests/` | Core, map, SQL, query, preset and update tests (no display needed), plus headless GUI tests in `test_screenshot.py` and `test_query_designer.py`. |
+| `tests/` | Core, map, SQL, FetchXML, query, preset and update tests (no display needed), plus headless GUI tests in `test_screenshot.py` and `test_query_designer.py`. |
 | `xsltomermaid.spec` | PyInstaller build definition. |
+| `scripts/install-start-menu.ps1` | Adds or removes the Windows Start menu shortcut. |
 
 ## Tests
 

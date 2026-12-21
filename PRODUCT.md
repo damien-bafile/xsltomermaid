@@ -56,13 +56,19 @@ schema-to-diagram converter with Mermaid as its rendering engine.
   `Customer` all resolve to the `Customer` table).
 - The GUI centres on the rendered diagram (or a schema map for big schemas), with the
   table list on the left and a Details panel on the right: **Tables**, **Columns**,
-  **Relationships**, **Mermaid**, **SQL** and **Data**. Users tick the tables to include,
-  and save/load those selections as `.toml` presets (source filename included).
+  **Relationships**, **Mermaid**, **SQL**, **FetchXML** and **Data**. Users tick the
+  tables to include, and save/load those selections as `.toml` presets (source filename
+  included).
 - A third canvas view, the **Query designer** (Diagram | Map | Query), builds a T-SQL
   `SELECT` by hand from the schema: placed tables joined on their foreign keys or by
   dragging, join types, nested AND / OR / NOT filters, aggregates and sorting. It writes
   SQL only: nothing is run and no data is needed (the input is a schema, not rows), which
   keeps it inside the offline, no-connection principle. The design saves in presets.
+- The **SQL** view writes a T-SQL `SELECT` over the diagram's tables (start table,
+  inner/left joins, row limit, quoting, Dynamics latest-version/active filters). Beside
+  it, the **FetchXML** view writes the equivalent Dataverse `<fetch>` query with nested
+  `<link-entity>` joins, a `top` limit and the active-records filter. Both only generate
+  text to copy; nothing connects to a database.
 - Frequently used in offline / enterprise settings; also runnable headless (CLI generation
   via `excel_to_mermaid.py`, and `--screenshot` / `--screenshot-diagram` self-capture for
   CI where no display is available).
@@ -79,7 +85,9 @@ schema-to-diagram converter with Mermaid as its rendering engine.
   access. (True of the current implementation; treat as a strong default rather than a
   formally locked commitment — see Product Principles.)
 - **Export formats:** Mermaid `.mmd` / `.md`, drawio, Excalidraw, PDF, PNG, SVG — plus
-  copy-to-clipboard and open-in-browser preview. Selection presets save/load as `.toml`.
+  copy-to-clipboard and open-in-browser preview. Selection presets save/load as `.toml`;
+  `.xsmproj` projects save the workbook link plus selection, columns, labels, query,
+  diagram options and view state, and reopen the workbook when loaded.
   (A native Visio `.vdx`/`.vsdx` export was dropped: the legacy `.vdx` format is
   deprecated and a valid `.vsdx` is impractical to author reliably. Visio users can
   export `.drawio` or `.excalidraw` and convert from there.)
@@ -99,8 +107,9 @@ schema-to-diagram converter with Mermaid as its rendering engine.
 - `README.md` — accurate description of behavior, input contract, and workflows.
 - `src/xsltomermaid/make_sample.py` — generates a real sample workbook (`sample_schema.xlsx`) for trying the
   tool; the example ER output in the README is genuine.
-- Test suite: `tests/test_excel_to_mermaid.py` (core), `tests/test_screenshot.py` (headless GUI +
-  rendered-diagram capture), `tests/test_selection_preset.py`.
+- Test suite: `tests/test_excel_to_mermaid.py` (core), `tests/test_sql_query.py` and
+  `tests/test_fetchxml_query.py` (query generators), `tests/test_screenshot.py` (headless
+  GUI + rendered-diagram capture), `tests/test_selection_preset.py`, `tests/test_project.py`.
 - No customer names, testimonials, benchmarks, pricing, or usage claims exist — future work
   must not fabricate any.
 

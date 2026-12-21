@@ -22,6 +22,14 @@ sample:
 test *args:
     $env:QT_QPA_PLATFORM = "offscreen"; {{uv}} run --python {{py}} pytest {{args}}
 
+# Add xsltomermaid to the Windows Start menu (built exe if present, else .venv)
+shortcut:
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/install-start-menu.ps1
+
+# Remove the Windows Start menu entry
+uninstall-shortcut:
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/install-start-menu.ps1 -Uninstall
+
 # Build the standalone executable with PyInstaller
 build:
     {{uv}} run --python {{py}} pyinstaller xsltomermaid.spec

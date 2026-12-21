@@ -100,7 +100,6 @@ from .diagram_view import (
     DiagramView,
     sweep_stale_temp_dirs,
     RenderStyle,
-    dom_entity_key,
     schema_to_drawio,
     schema_to_excalidraw,
 )
@@ -123,6 +122,15 @@ from .excel_to_mermaid import (
 )
 from .make_sample import write_sample
 from .selection_preset import Preset, dump_preset, load_preset
+from .project import (
+    PROJECT_EXTENSION,
+    Project,
+    ProjectError,
+    dump_project,
+    file_fingerprint,
+    load_project,
+    resolve_source,
+)
 from .schema_export import EXTENSIONS, FILE_FILTERS, export_schema
 from .schema_export_dialog import TableExportDialog
 from .map_view import SchemaMapView
@@ -157,6 +165,7 @@ from .theme import (
     _text_hex,
     announce,
     app_icon,
+    apply_brand_font,
     apply_system_palette,
     system_is_dark,
     _ACCENT,
@@ -198,6 +207,7 @@ from .help_dialogs import show_format_help, show_shortcuts_help
 from .highlight import MERMAID, SQL, RuleHighlighter
 from .query_designer import QueryDesignerView
 from .sql_tab import SqlTab
+from .fetchxml_tab import FetchXmlTab
 from .services import SchemaImportService, describe_load_error
 from . import __version__
 from .updates import (
@@ -273,6 +283,11 @@ ORDER BY s.name, t.name, c.column_id;
 """
 
 
+# Diagram themes whose text is light: exports on a white page use their light
+# counterpart (or the default theme) instead.
+_DARK_THEMES = {"dark", "monadelphous_dark"}
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -324,7 +339,13 @@ class MainWindow(QMainWindow):
         save_options = lambda *_: self._options_bar.save_state(app_settings())  # noqa: E731
         self._options_bar.changed.connect(save_options)
         self._options_bar._more.toggled.connect(save_options)
+        self._selector.selection_changed.connect(self._mark_project_dirty)
+        self._columns.changed.connect(self._mark_project_dirty)
+        self._options_bar.changed.connect(self._mark_project_dirty)
+        self._diagram_view.labels_changed.connect(self._mark_project_dirty)
+        self._query_view.sql_changed.connect(lambda _sql: self._mark_project_dirty())
         self.retheme()
+        self._update_window_title()
 
     def _show_start_message(self):
         """The canvas is the first thing anyone sees, so with no file in it says what to do."""
@@ -334,7 +355,7 @@ class MainWindow(QMainWindow):
             "New here? Use “try a sample”.\n\n"
             "Once a file loads, the diagram appears here. The Details panel "
             "(Ctrl+I) shows the selected table, the extracted rows, columns, "
-            "Mermaid and SQL."
+            "Mermaid, SQL and FetchXML."
         )
 
     def _init_state(self):
@@ -349,7 +370,18 @@ class MainWindow(QMainWindow):
         self._update_worker: UpdateCheckWorker | None = None
         self._pending_path: str = ""
         self._loaded_name: str = ""
+        self._source_path: str = ""
         self._rendering: bool = False
+        # Project files (.xsmproj). The workbook is referenced by path; a
+        # pending project is applied once its workbook has loaded.
+        self._project_path: str = ""
+        self._project_dirty: bool = False
+        self._project_loading: bool = False
+        self._pending_project: Project | None = None
+        self._pending_project_path: str = ""
+        self._pending_project_changed: bool = False
+        self._pending_project_relocated: bool = False
+        self._pending_project_result: tuple[int, list[str]] = (0, [])
         # True when the ticked tables/columns differ from the drawn diagram.
         self._stale: bool = False
         self._auto_render_timer = QTimer(self)
@@ -425,8 +457,9 @@ class MainWindow(QMainWindow):
         outer.addWidget(self._progress)
 
     def _build_details_panel(self) -> QTabWidget:
-        """The Details panel: Tables, Columns, Links, Mermaid, SQL and Data, the
-        Back / Forward history, and the Details button that opens it.
+        """The Details panel: Tables, Columns, Links, Mermaid, SQL, FetchXML
+        and Data, the Back / Forward history, and the Details button that opens
+        it.
 
         Diagram-first: the diagram is the centre of the window, always in
         view; these views sit on the right, closed by default so the canvas
@@ -529,15 +562,24 @@ class MainWindow(QMainWindow):
         self._sql_tab = SqlTab()
         self._sql_tab.copy_requested.connect(self.copy_sql)
         tabs.addTab(self._sql_tab, "SQL")
+        # FetchXML query: the same tables as a Dataverse FetchXML query
+        # (fetchxml_tab.py).
+        self._fetchxml_tab = FetchXmlTab()
+        self._fetchxml_tab.copy_requested.connect(self.copy_fetchxml)
+        tabs.addTab(self._fetchxml_tab, "FetchXML")
+        tabs.setTabToolTip(
+            tabs.indexOf(self._fetchxml_tab),
+            "A Dataverse FetchXML query over the diagram's tables",
+        )
         # The raw rows are a reference, not where work happens: last.
         tabs.addTab(self._table_stack, "Data")
         tabs.setTabToolTip(
             tabs.indexOf(self._table_stack), "The rows read from the spreadsheet"
         )
-        # Six views don't fit a narrow panel: scroll arrows keep every tab
-        # reachable by mouse (Ctrl+1–6 reach them from the keyboard).
+        # Seven views don't fit a narrow panel: scroll arrows keep every tab
+        # reachable by mouse (Ctrl+1–7 reach them from the keyboard).
         tabs.setUsesScrollButtons(True)
-        # Fusion's roomy tab padding left the sixth tab off a 340px panel.
+        # Fusion's roomy tab padding left the last tab off a 340px panel.
         tabs.tabBar().setStyleSheet("QTabBar::tab { padding: 4px 8px; }")
 
         self._tabs = tabs
@@ -566,8 +608,8 @@ class MainWindow(QMainWindow):
         self._details_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self._details_btn.setToolTip(
             "Show or hide the Details panel: the diagram's tables, the selected "
-            "table's columns and links, Mermaid, SQL and the extracted "
-            "data (Ctrl+I; Ctrl+1–6 open a view)."
+            "table's columns and links, Mermaid, SQL, FetchXML and the extracted "
+            "data (Ctrl+I; Ctrl+1–7 open a view)."
         )
         self._details_btn.setStyleSheet(
             # A transparent border that turns accent on keyboard focus (3.4:1+);
@@ -881,6 +923,22 @@ class MainWindow(QMainWindow):
 
         file_menu = bar.addMenu("&File")
         file_menu.addAction(
+            act("&New Project", lambda: self.new_project(), QKeySequence("Ctrl+N"))
+        )
+        file_menu.addAction(
+            act(
+                "Open &Project…",
+                lambda: self.open_project_dialog(),
+                QKeySequence("Ctrl+Shift+O"),
+            )
+        )
+        self._recent_projects_menu = file_menu.addMenu("Recent Projects")
+        self._recent_projects_menu.aboutToShow.connect(
+            self._rebuild_recent_projects_menu
+        )
+        self._rebuild_recent_projects_menu()
+        file_menu.addSeparator()
+        file_menu.addAction(
             act("&Open…", self.open_file_dialog, QKeySequence.StandardKey.Open)
         )
         self._recent_menu = file_menu.addMenu("Open &Recent")
@@ -901,9 +959,26 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(
             act(
+                "Save Pro&ject",
+                lambda: self.save_project(),
+                QKeySequence.StandardKey.Save,
+                schema_only=True,
+            )
+        )
+        file_menu.addAction(
+            act(
+                "Save Project &As…",
+                lambda: self.save_project_as(),
+                QKeySequence("Ctrl+Shift+S"),
+                schema_only=True,
+            )
+        )
+        file_menu.addSeparator()
+        file_menu.addAction(
+            act(
                 "&Save Mermaid (.mmd)…",
                 self.save_mmd,
-                QKeySequence.StandardKey.Save,
+                QKeySequence("Ctrl+Shift+M"),
                 schema_only=True,
             )
         )
@@ -986,6 +1061,7 @@ class MainWindow(QMainWindow):
                 ("&Links", self._relations),
                 ("&Mermaid", self._mermaid_view),
                 ("&SQL", self._sql_tab),
+                ("Fetch&XML", self._fetchxml_tab),
                 ("&Data", self._table_stack),
             ],
             start=1,
@@ -1044,6 +1120,14 @@ class MainWindow(QMainWindow):
                 "Copy S&QL query",
                 self.copy_sql,
                 QKeySequence("Ctrl+Shift+Q"),
+                schema_only=True,
+            )
+        )
+        diagram_menu.addAction(
+            act(
+                "Copy Fetch&XML query",
+                self.copy_fetchxml,
+                QKeySequence("Ctrl+Shift+F"),
                 schema_only=True,
             )
         )
@@ -1259,6 +1343,8 @@ class MainWindow(QMainWindow):
                 highlighter.retheme()
         if hasattr(self, "_sql_tab"):
             self._sql_tab.retheme()
+        if hasattr(self, "_fetchxml_tab"):
+            self._fetchxml_tab.retheme()
         _apply_primary_button_style(
             self._export_btn
         )  # its focus ring follows the text colour
@@ -1485,7 +1571,7 @@ class MainWindow(QMainWindow):
             self._options_bar._keys_only.setChecked(False)
 
     def _entity_for(self, table: str) -> str:
-        """The drawn table's DOM key ("" if it isn't drawn)."""
+        """The drawn table's entity id ("" if it isn't drawn)."""
         if not table:
             return ""
         return next((e for e, t in self._entity_to_table.items() if t == table), "")
@@ -1784,6 +1870,370 @@ class MainWindow(QMainWindow):
         app_settings().remove("recent/files")
         self._recent_panel.refresh()
 
+    # -- projects -----------------------------------------------------------
+    def recent_projects(self) -> list[str]:
+        value = app_settings().value("recent/projects", [])
+        if isinstance(value, str):  # QSettings returns a bare str for one item
+            value = [value]
+        return [str(v) for v in (value or []) if v and os.path.isfile(str(v))]
+
+    def _remember_recent_project(self, path: str):
+        path = os.path.abspath(path)
+        files = [
+            f
+            for f in self.recent_projects()
+            if os.path.normcase(f) != os.path.normcase(path)
+        ]
+        app_settings().setValue(
+            "recent/projects", [path, *files][:RECENT_FILES_MAX]
+        )
+
+    def _rebuild_recent_projects_menu(self):
+        menu = self._recent_projects_menu
+        menu.clear()
+        paths = self.recent_projects()
+        if not paths:
+            action = menu.addAction("No recent projects")
+            action.setEnabled(False)
+            return
+        for i, path in enumerate(paths, start=1):
+            mnemonic = "&" + str(i) if i < 10 else str(i)
+            action = menu.addAction(f"{mnemonic}  {os.path.basename(path)}")
+            action.setToolTip(path)
+            action.triggered.connect(
+                lambda _checked=False, p=path: self._open_recent_project(p)
+            )
+        menu.addSeparator()
+        menu.addAction("&Clear list", self._clear_recent_projects)
+
+    def _clear_recent_projects(self):
+        app_settings().remove("recent/projects")
+        self._rebuild_recent_projects_menu()
+
+    def _open_recent_project(self, path: str):
+        if not os.path.isfile(path):
+            self._status.setText(f"Project no longer found: {path}")
+            self._rebuild_recent_projects_menu()
+            return
+        self.open_project(path)
+
+    def _update_window_title(self):
+        base = "Excel Schema → Mermaid ER Diagram"
+        if not self._project_path:
+            self.setWindowTitle(base)
+            return
+        name = os.path.splitext(os.path.basename(self._project_path))[0]
+        star = "*" if self._project_dirty else ""
+        self.setWindowTitle(f"{name}{star} — {base}")
+
+    def _mark_project_dirty(self):
+        if not self._project_path or self._project_loading or self._project_dirty:
+            return
+        self._project_dirty = True
+        self._update_window_title()
+
+    def _clear_project_context(self):
+        self._project_path = ""
+        self._project_dirty = False
+        self._pending_project = None
+        self._pending_project_path = ""
+        self._pending_project_changed = False
+        self._pending_project_relocated = False
+        self._pending_project_result = (0, [])
+        self._project_loading = False
+        self._update_window_title()
+
+    def _confirm_project_discard(self) -> bool:
+        """Offer to save unsaved project changes. False means cancel."""
+        if not self._project_dirty or not self._project_path:
+            return True
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Unsaved project")
+        box.setText(
+            f"Save changes to {os.path.basename(self._project_path)} before closing it?"
+        )
+        save = box.addButton("Save", QMessageBox.AcceptRole)
+        discard = box.addButton("Discard", QMessageBox.DestructiveRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(save)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is save:
+            return self.save_project()
+        if clicked is discard:
+            return True
+        return False
+
+    def _project_preset(self) -> Preset:
+        custom, sort, keys_first = self._columns.column_state()
+        return Preset(
+            self._loaded_name,
+            self._selector.selected_tables(),
+            hidden_columns=self._columns.excluded_pairs(),
+            column_order=custom,
+            column_sort=sort,
+            keys_first=keys_first,
+            label_layout=self._diagram_view.label_edits(),
+            query=self._query_view.state() if self._query_view.design.tables else None,
+        )
+
+    def _project_view(self) -> dict:
+        if self.query_visible():
+            canvas = "query"
+        elif self.map_visible():
+            canvas = "map"
+        else:
+            canvas = "diagram"
+        tab = (
+            self._tabs.tabText(self._tabs.currentIndex())
+            if self._tabs.currentIndex() >= 0
+            else ""
+        )
+        return {
+            "canvas": canvas,
+            # isHidden() reflects setVisible(); isVisible() is also false when
+            # the main window itself hasn't been shown (headless/tests).
+            "details_open": not self._tabs.isHidden(),
+            "details_tab": tab,
+            "current_table": self._columns.current_table(),
+            "table_filter": self._selector.project_state(),
+        }
+
+    def _write_project(self, path: str) -> bool:
+        if self._worker is not None and self._worker.isRunning():
+            QMessageBox.information(
+                self,
+                "A file is still loading",
+                "Wait for the workbook to finish loading, then save the project.",
+            )
+            return False
+        if self._schema is None or not self._source_path:
+            QMessageBox.information(
+                self,
+                "No workbook loaded",
+                "Load a schema workbook before saving a project.",
+            )
+            return False
+        try:
+            fingerprint = (
+                file_fingerprint(self._source_path)
+                if os.path.isfile(self._source_path)
+                else {}
+            )
+        except OSError:
+            fingerprint = {}
+        project = Project(
+            source_path=self._source_path,
+            source_fingerprint=fingerprint,
+            preset=self._project_preset(),
+            options=self._options_bar.project_state(),
+            view=self._project_view(),
+        )
+        try:
+            dump_project(project, path)
+        except (OSError, TypeError, ValueError) as exc:
+            QMessageBox.warning(
+                self,
+                "Couldn't save the project",
+                f"{path}\n\n{getattr(exc, 'strerror', None) or exc}. "
+                "Choose another folder or file name.",
+            )
+            return False
+        self._project_path = os.path.abspath(path)
+        self._project_dirty = False
+        self._pending_project = None
+        self._pending_project_path = ""
+        self._remember_recent_project(path)
+        self._update_window_title()
+        self._status.setText(f"Saved project {os.path.basename(path)}")
+        return True
+
+    def save_project(self) -> bool:
+        if self._schema is None:
+            QMessageBox.information(
+                self,
+                "No workbook loaded",
+                "Load a schema workbook before saving a project.",
+            )
+            return False
+        if not self._project_path:
+            return self.save_project_as()
+        return self._write_project(self._project_path)
+
+    def save_project_as(self) -> bool:
+        if self._schema is None:
+            return False
+        stem = os.path.splitext(self._loaded_name)[0] or "project"
+        folder = os.path.dirname(self._source_path) if self._source_path else ""
+        default = (
+            os.path.join(folder, stem + PROJECT_EXTENSION)
+            if folder
+            else stem + PROJECT_EXTENSION
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save project",
+            default,
+            "xsltomermaid project (*.xsmproj);;All files (*)",
+        )
+        if not path:
+            return False
+        if not path.lower().endswith(PROJECT_EXTENSION):
+            path += PROJECT_EXTENSION
+        return self._write_project(path)
+
+    def new_project(self):
+        if self._worker is not None and self._worker.isRunning():
+            QMessageBox.information(
+                self,
+                "A file is still loading",
+                "Wait for the workbook to finish loading, then start a new project.",
+            )
+            return
+        if not self._confirm_project_discard():
+            return
+        self._project_dirty = False
+        self.close_file()
+        self._clear_project_context()
+
+    def open_project_dialog(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open project",
+            "",
+            "xsltomermaid project (*.xsmproj);;All files (*)",
+        )
+        if path:
+            self.open_project(path)
+
+    def open_project(self, path: str, synchronous: bool = False) -> bool:
+        if self._project_loading or (
+            self._worker is not None and self._worker.isRunning()
+        ):
+            QMessageBox.information(
+                self,
+                "A file is still loading",
+                "Wait for the current workbook to finish loading, then open the project.",
+            )
+            return False
+        if not self._confirm_project_discard():
+            return False
+        try:
+            project = load_project(path)
+        except (ProjectError, OSError) as exc:
+            QMessageBox.critical(
+                self,
+                "Could not open project",
+                f"{os.path.basename(path) or 'This project'} could not be opened.\n\n{exc}",
+            )
+            return False
+
+        source = resolve_source(project, path)
+        relocated = False
+        if not source:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Locate the project's workbook",
+                os.path.dirname(os.path.abspath(path)),
+                "Excel files (*.xlsx *.xlsm *.xltx *.xltm);;All files (*)",
+            )
+            if not chosen:
+                return False
+            source = chosen
+            project.source_path = chosen
+            project.source_relative = ""
+            try:
+                project.source_fingerprint = file_fingerprint(chosen)
+            except OSError:
+                project.source_fingerprint = {}
+            relocated = True
+
+        changed = False
+        if project.source_fingerprint and os.path.isfile(source):
+            try:
+                changed = file_fingerprint(source) != project.source_fingerprint
+            except OSError:
+                changed = True
+
+        self._pending_project = project
+        self._pending_project_path = os.path.abspath(path)
+        self._pending_project_changed = changed
+        self._pending_project_relocated = relocated
+        self._pending_project_result = (0, [])
+        self._project_loading = True
+        if synchronous:
+            self.load_file(source)
+        else:
+            self.load_file_async(source)
+        return True
+
+    def _apply_project_preset(self, project: Project):
+        """Apply a project's selection/options before the first render."""
+        self._options_bar.restore_project_state(project.options)
+        self._query_view.set_hide_system(self._options_bar.hide_system_columns())
+        self._sync_map_hide_audit(self._options_bar.hide_audit_links())
+        available = {table.name.lower() for table in self._schema.tables}
+        matched = [
+            name for name in project.preset.selected_tables
+            if name.lower() in available
+        ]
+        applied, missing = self._selector.set_selected_tables(matched)
+        self._pending_project_result = (applied, missing)
+        self._columns.restore(
+            project.preset.hidden_columns,
+            project.preset.column_order,
+            project.preset.column_sort,
+            project.preset.keys_first,
+        )
+        if project.preset.label_layout is not None:
+            self._diagram_view.set_label_edits(project.preset.label_layout)
+        if project.preset.query is not None:
+            self._query_view.restore(project.preset.query)
+
+    def _finish_project_load(self, project: Project, path: str):
+        """Restore the view around a project after its workbook has rendered."""
+        view = project.view
+        self._selector.restore_project_state(view.get("table_filter", {}))
+        current = view.get("current_table")
+        if isinstance(current, str):
+            self._focus_table(current)
+        details_open = bool(view.get("details_open", False))
+        self.set_details_visible(details_open)
+        tab_name = view.get("details_tab")
+        if isinstance(tab_name, str):
+            for index in range(self._tabs.count()):
+                if self._tabs.tabText(index) == tab_name and self._tabs.isTabEnabled(index):
+                    self._tabs.setCurrentIndex(index)
+                    break
+        canvas = view.get("canvas", "diagram")
+        if canvas not in ("diagram", "map", "query"):
+            canvas = "diagram"
+        self.show_view(canvas)
+
+        self._project_path = os.path.abspath(path)
+        self._project_dirty = bool(self._pending_project_relocated)
+        self._project_loading = False
+        self._pending_project = None
+        self._pending_project_path = ""
+        self._remember_recent_project(path)
+        self._update_window_title()
+
+        applied, missing = self._pending_project_result
+        parts = [
+            f"Loaded project {os.path.basename(path)}",
+            f"{applied} of {len(project.preset.selected_tables)} selected tables",
+        ]
+        if missing:
+            parts.append(f"{len(missing)} missing")
+        if self._pending_project_relocated:
+            parts.append("workbook relocated")
+        elif self._pending_project_changed:
+            parts.append("workbook changed since the project was saved")
+        self._status.setText(" — ".join(parts))
+        self._pending_project_changed = False
+        self._pending_project_relocated = False
+
     def _restore_session(self):
         """Window size, panel split and diagram options from the last session."""
         settings = app_settings()
@@ -1806,6 +2256,9 @@ class MainWindow(QMainWindow):
         self._options_bar.restore_state(settings)
 
     def closeEvent(self, event):  # noqa: N802 (Qt naming)
+        if not self._confirm_project_discard():
+            event.ignore()
+            return
         settings = app_settings()
         settings.setValue("window/geometry", self.saveGeometry())
         settings.setValue("window/splitter3", self._body.saveState())
@@ -1836,8 +2289,20 @@ class MainWindow(QMainWindow):
             return
         self.load_file_async(path)
 
+    def _prepare_workbook_load(self) -> bool:
+        """Prompt for an unsaved project before replacing the workbook."""
+        if self._project_loading:
+            return True
+        if not self._confirm_project_discard():
+            return False
+        if self._project_path:
+            self._clear_project_context()
+        return True
+
     def load_file(self, path: str):
         """Load a file synchronously (used by tests and the CLI)."""
+        if not self._prepare_workbook_load():
+            return
         try:
             rows, schema, mermaid_text = self._importer.load(path, with_mermaid=False)
         except Exception as exc:  # noqa: BLE001 - surface any parse error to the user
@@ -1856,6 +2321,8 @@ class MainWindow(QMainWindow):
         """
         if self._worker is not None and self._worker.isRunning():
             return  # a load is already in progress; ignore extra drops/clicks
+        if not self._prepare_workbook_load():
+            return
 
         self._pending_path = path
         self._set_loading(True, os.path.basename(path))
@@ -1876,6 +2343,9 @@ class MainWindow(QMainWindow):
         self._progress.setValue(100)
 
     def _on_load_failed(self, message: str):
+        self._pending_project = None
+        self._pending_project_path = ""
+        self._project_loading = False
         name = os.path.basename(self._pending_path) or "the file"
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Warning)
@@ -1940,12 +2410,16 @@ class MainWindow(QMainWindow):
         schema, or a user-picked subset for a large one).
         """
         self._saved_note.setVisible(False)  # that export was of the last file
+        pending_project = self._pending_project
         # Back / Forward were for the last file's tables.
         self._history, self._history_at = [], -1
         self._sync_history_buttons()
         self._schema = schema
         self._close_action.setEnabled(True)
+        self._source_path = os.path.abspath(path)
         self._loaded_name = os.path.basename(path)
+        if pending_project is None and self._project_path:
+            self._clear_project_context()  # a normal workbook replaced the project
         self._render_confirmed_sig = None  # new file: forget the prior confirmation
         # The Data view is filled the first time it's shown: most loads never
         # open it, and the grid took a third of a big file's load.
@@ -1995,12 +2469,20 @@ class MainWindow(QMainWindow):
                 f"Loaded {self._loaded_name} — no table/column data found "
                 "(each row needs a TableName and a ColumnName)."
             )
+            if pending_project is not None:
+                self._clear_project_context()
+            self._pending_project = None
+            self._pending_project_path = ""
+            self._project_loading = False
             return
 
         # Small schemas render in full. Every file opens on the diagram; for a
         # large one the canvas points at the map (Ctrl+M), where the shape of
-        # the schema shows and a region can be picked to draw.
-        if len(names) <= AUTO_RENDER_LIMIT:
+        # the schema shows and a region can be picked to draw. A project
+        # supplies its own selection instead of the automatic one.
+        if pending_project is not None:
+            self._apply_project_preset(pending_project)
+        elif len(names) <= AUTO_RENDER_LIMIT:
             self._selector.check_all()
         self.show_map(False)  # before the render, whose status names the way in
         self._render_selection()
@@ -2020,17 +2502,24 @@ class MainWindow(QMainWindow):
         self._sync_export_enabled()
         for action in self._schema_actions:
             action.setEnabled(True)
+        if pending_project is not None:
+            self._finish_project_load(pending_project, self._pending_project_path)
 
     def close_file(self):
         """File → Close: put the loaded schema away and go back to the start
         screen, as if the app had just opened (the drop area, recent files,
         and every view empty)."""
+        if not self._confirm_project_discard():
+            return
         if self._schema is None or self._worker is not None:
+            self._source_path = ""
+            self._clear_project_context()
             return
         self._auto_render_timer.stop()
         self._schema = None
         self._mermaid_text = ""
         self._loaded_name = ""
+        self._source_path = ""
         self._render_confirmed_sig = None
         self._stale = False
         self._pending_rows = None
@@ -2056,6 +2545,7 @@ class MainWindow(QMainWindow):
         self._selector.set_draw_pending(False)
         self._selector.set_ready(False)
         self._sql_tab.set_schema(Schema(tables=[], relationships=[]))
+        self._fetchxml_tab.set_schema(Schema(tables=[], relationships=[]))
         self._mermaid_view.setPlainText("")
         self._tables_view.set_tables([])
         self._refresh_details()  # no schema: the Columns and Links views say how to start
@@ -2076,6 +2566,7 @@ class MainWindow(QMainWindow):
         self._onboard.setVisible(True)
         self._show_start_message()
         self._status.setText("No file loaded.")
+        self._clear_project_context()
 
     def _add_related_tables(self):
         """Add the one-hop FK neighbours of the checked tables.
@@ -2270,6 +2761,9 @@ class MainWindow(QMainWindow):
         self._sql_tab.set_schema(
             final, self._schema, self._options_bar.hide_system_columns()
         )
+        self._fetchxml_tab.set_schema(
+            final, self._schema, self._options_bar.hide_system_columns()
+        )
         self._refresh_tables_view()
         self._refresh_details()
         self._map_view.set_ticked(self._selector.selected_tables())
@@ -2278,14 +2772,11 @@ class MainWindow(QMainWindow):
         )
 
         mermaid_text = generate_mermaid(final, self._options_bar.diagram_options())
-        # Keyed the way Mermaid names the drawn tables (no underscores), so a
-        # click on hsl_dayrule (entity-hsldayrule-…) finds its table.
-        self._entity_to_table = {
-            dom_entity_key(entity): table
-            for entity, table in mermaid_entity_ids(
-                final, self._options_bar.diagram_options()
-            ).items()
-        }
+        # Keyed by the entity id Mermaid puts in the drawn group id (see
+        # diagram_view.entity_id_from_group), so a click finds its table.
+        self._entity_to_table = mermaid_entity_ids(
+            final, self._options_bar.diagram_options()
+        )
         self._mermaid_text = mermaid_text
         self._mermaid_view.setPlainText(mermaid_text)
 
@@ -2484,6 +2975,16 @@ class MainWindow(QMainWindow):
             return
         QGuiApplication.clipboard().setText(text)
         self._status.setText("SQL query copied to clipboard.")
+
+    def copy_fetchxml(self):
+        if not self._ensure_current():
+            return
+        text = self._fetchxml_tab.text()
+        if not text:
+            self._status.setText("Tick some tables first; there's no query yet.")
+            return
+        QGuiApplication.clipboard().setText(text)
+        self._status.setText("FetchXML query copied to clipboard.")
 
     def copy_mermaid(self):
         if not self._ensure_current():
@@ -2871,10 +3372,15 @@ class MainWindow(QMainWindow):
         choice = self.export_background()
         if choice == "match":
             return view
+        theme = view.theme
+        if theme == "dark":
+            theme = "default"
+        elif theme == "monadelphous_dark":
+            theme = "monadelphous"
         return dataclasses.replace(
             view,
             background="#ffffff" if choice == "white" else "transparent",
-            theme="default" if view.theme == "dark" else view.theme,
+            theme=theme,
         )
 
     def _save_path(self, title: str, ext: str, file_filter: str) -> str:
@@ -2916,7 +3422,7 @@ class MainWindow(QMainWindow):
         if self._export_kind in ("drawio", "excalidraw"):
             parts.append(
                 "dark shapes"
-                if self._export_style().theme == "dark"
+                if self._export_style().theme in _DARK_THEMES
                 else "light shapes"
             )
         else:
@@ -3032,12 +3538,15 @@ class MainWindow(QMainWindow):
         style = self._export_style()
         try:
             if export_kind in {"drawio", "excalidraw"}:
-                build = (
-                    schema_to_drawio
-                    if export_kind == "drawio"
-                    else schema_to_excalidraw
-                )
-                content = build(schema, dark=style.theme == "dark")
+                brand = style.theme.startswith("monadelphous")
+                if export_kind == "drawio":
+                    content = schema_to_drawio(
+                        schema, dark=style.theme in _DARK_THEMES, brand=brand
+                    )
+                else:
+                    content = schema_to_excalidraw(
+                        schema, dark=style.theme in _DARK_THEMES
+                    )
                 with open(path, "w", encoding="utf-8") as handle:
                     handle.write(content)
                 self._report_saved(path)
@@ -3147,6 +3656,7 @@ def main(argv: list[str] | None = None):
     sweep_stale_temp_dirs()
 
     app = QApplication(sys.argv[:1])
+    apply_brand_font(app)
     app.setWindowIcon(app_icon())
     # Follow the OS light/dark scheme, and keep following it if the user flips
     # the system theme while the app is open.

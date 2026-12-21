@@ -23,6 +23,7 @@ os.environ.setdefault(
     "QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu --in-process-gpu"
 )
 
+import re
 import struct
 import tempfile
 import xml.etree.ElementTree as ET
@@ -56,17 +57,11 @@ def test_fit_scale_caps_large_exports():
     assert _fit_scale(0, 0, 3.0) == 3.0
 
 
-def test_render_style_defaults_to_left_to_right():
-    from xsltomermaid.diagram_view import RenderStyle
-
-    assert RenderStyle().layout_direction == "LR"
-
-
-def test_diagram_options_bar_constructs_headlessly():
+def test_diagram_options_bar_defaults_to_left_to_right():
     QApplication.instance() or QApplication([])
     bar = app_module.DiagramOptionsBar()
 
-    assert bar.render_style().layout_direction == "LR"
+    assert bar.diagram_options().layout_direction == "LR"
 
 
 def test_column_selector_marks_primary_and_foreign_keys():
@@ -351,6 +346,19 @@ def test_schema_to_drawio_dark_variant():
     lv = [c.attrib["style"] for c in light.findall(".//mxCell[@vertex='1']")]
     assert lv and all("fillColor=#ffffff" in s and "fontColor" not in s for s in lv)
 
+    # The Monadelphous variants carry the brand palette into Draw.io.
+    brand = ET.fromstring(diagram_view.schema_to_drawio(schema, brand=True))
+    bv = [c.attrib["style"] for c in brand.findall(".//mxCell[@vertex='1']")]
+    assert bv and all("strokeColor=#e31937" in s and "fontColor=#1c1d33" in s for s in bv)
+    brand_dark = ET.fromstring(
+        diagram_view.schema_to_drawio(schema, dark=True, brand=True)
+    )
+    assert brand_dark.find(".//mxGraphModel").attrib["background"] == "#1c1d33"
+    bdv = [c.attrib["style"] for c in brand_dark.findall(".//mxCell[@vertex='1']")]
+    assert bdv and all(
+        "fillColor=#1c1d33" in s and "fontColor=#eaeaea" in s for s in bdv
+    )
+
 
 def test_schema_to_drawio_includes_table_names_and_fk_labels():
     import xsltomermaid.diagram_view as diagram_view
@@ -577,9 +585,14 @@ def test_window_screenshot(tmp_path):
     window = app_module.MainWindow()
     window.load_file(str(sample))
     window.resize(1100, 760)
-    assert window._options_bar.render_style().layout_direction == "LR"
+    assert window._options_bar.diagram_options().layout_direction == "LR"
     assert not window._export_btn.isHidden()
     assert window.export_formats() == ["drawio", "excalidraw", "pdf", "png", "svg"]
+    # The brand's diagram themes and canvas colours are offered.
+    bar = window._options_bar
+    themes = {bar._theme.itemData(i) for i in range(bar._theme.count())}
+    assert {"monadelphous", "monadelphous_dark"} <= themes
+    assert bar._background.findData("#1c1d33") >= 0
 
     out = tmp_path / "window.png"
     window.capture(str(out))
@@ -1325,6 +1338,7 @@ def test_diagram_options_survive_a_restart(tmp_path, monkeypatch):
     bar = window._options_bar
     bar._orientation.setCurrentIndex(1)  # Top → Bottom
     bar._keys_only.setChecked(True)
+    bar._label_backgrounds.setChecked(False)
     bar._font.setValue(16)
     bar._more.setChecked(True)
     window.close()
@@ -1332,11 +1346,93 @@ def test_diagram_options_survive_a_restart(tmp_path, monkeypatch):
 
     again = app_module.MainWindow()
     bar = again._options_bar
-    assert bar.render_style().layout_direction == "TB"
+    assert bar.diagram_options().layout_direction == "TB"
     assert bar.diagram_options().keys_only
+    assert not bar.render_style().label_backgrounds
     assert bar.render_style().font_size == 16
     assert bar._more.isChecked() and bar._more_box.isVisibleTo(bar)
     again._diagram_view.cleanup()
+    del app
+
+
+def test_project_saves_and_restores_the_workbook_and_workspace(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    window = app_module.MainWindow()
+    sample = tmp_path / "sample.xlsx"
+    _ensure_sample(str(sample))
+    window.load_file(str(sample))
+    bar = window._options_bar
+
+    window._selector.clear_selection()
+    window._selector.check_tables(["Customer", "Order"])
+    window._focus_table("Customer")
+    window.show_details(window._columns)
+    email = next(
+        row for row in window._columns._rows() if row.text(0) == "Email"
+    )
+    email.setCheckState(0, app_module.Qt.Unchecked)
+    bar._orientation.setCurrentIndex(bar._orientation.findData("TB"))
+    bar._theme.setCurrentIndex(bar._theme.findData("monadelphous"))
+    bar._background.setCurrentIndex(bar._background.findData("#ffffff"))
+    bar._font.setValue(14)
+    bar._show_comments.setChecked(False)
+    moved = {"rel1": [15.0, 4.0, -2.0]}
+    window._diagram_view.set_label_edits(moved)
+    window._selector._filter.setText("cust")
+    window._selector._run_search()
+    window._selector._ticked_only.setChecked(True)
+    app.processEvents()
+
+    project_path = tmp_path / "workspace.xsmproj"
+    assert window._write_project(str(project_path))
+    assert window._project_path == str(project_path)
+    assert window.windowTitle().startswith("workspace")
+
+    # Reopen the same project without the workbook already loaded.
+    window.close_file()
+    assert window.open_project(str(project_path))
+    assert _wait_for(lambda: window._project_path == str(project_path), 30000)
+
+    assert set(window._selector.selected_tables()) == {"Customer", "Order"}
+    assert ("customer", "email") in window._columns.excluded_pairs()
+    assert window._columns.current_table() == "Customer"
+    assert not window._tabs.isHidden() and window._tabs.currentWidget() is window._columns
+    assert bar.render_style().theme == "monadelphous"
+    assert bar.render_style().background == "#ffffff"
+    assert bar.diagram_options().layout_direction == "TB"
+    assert bar.render_style().font_size == 14
+    assert not bar.diagram_options().show_comments
+    assert window._diagram_view.label_edits() == moved
+    assert window._selector._filter.text() == "cust"
+    assert window._selector._ticked_only.isChecked()
+    assert window._source_path == str(sample)
+    assert window._project_path == str(project_path)
+
+    window._diagram_view.cleanup()
+    del app
+
+
+def test_project_tracks_unsaved_changes_in_the_title(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    window = app_module.MainWindow()
+    sample = tmp_path / "sample.xlsx"
+    _ensure_sample(str(sample))
+    window.load_file(str(sample))
+    project_path = tmp_path / "workspace.xsmproj"
+
+    assert window._write_project(str(project_path))
+    assert not window._project_dirty
+    assert "*" not in window.windowTitle()
+
+    window._options_bar._font.setValue(15)
+    assert window._project_dirty
+    assert window.windowTitle().startswith("workspace*")
+
+    assert window._write_project(str(project_path))
+    assert not window._project_dirty and "*" not in window.windowTitle()
+
+    window.close_file()
+    window._diagram_view.cleanup()
     del app
 
 
@@ -1550,7 +1646,9 @@ def test_sql_tab_follows_the_diagram_and_its_options(tmp_path, monkeypatch):
     sql = window._sql_tab.text()
     assert sql.startswith("SELECT TOP (100)") and "JOIN" in sql
     tabs = [window._tabs.tabText(i) for i in range(window._tabs.count())]
-    assert tabs == ["Tables", "Columns", "Links", "Mermaid", "SQL", "Data"]  # raw rows last
+    assert tabs == [
+        "Tables", "Columns", "Links", "Mermaid", "SQL", "FetchXML", "Data"
+    ]  # raw rows last
 
     window._sql_tab.root.setCurrentText("OrderLine")
     window._sql_tab.join.setCurrentIndex(window._sql_tab.join.findData("LEFT"))
@@ -1565,6 +1663,36 @@ def test_sql_tab_follows_the_diagram_and_its_options(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module.QGuiApplication.clipboard(), "setText", copied.append)
     window.copy_sql()
     assert copied == [sql]
+    window._diagram_view.cleanup()
+    del app
+
+
+def test_fetchxml_tab_follows_the_diagram_and_its_options(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    window = app_module.MainWindow()
+    sample = tmp_path / "s.xlsx"
+    _ensure_sample(str(sample))
+    window.load_file(str(sample))
+    xml = window._fetchxml_tab.text()
+    assert xml.startswith('<fetch top="100">') and "<entity" in xml
+    assert '<link-entity name="Order"' in xml
+
+    window._fetchxml_tab.root.setCurrentText("OrderLine")
+    window._fetchxml_tab.join.setCurrentIndex(window._fetchxml_tab.join.findData("LEFT"))
+    window._fetchxml_tab.top.setValue(0)
+    xml = window._fetchxml_tab.text()
+    assert xml.startswith("<fetch>\n") and 'name="OrderLine"' in xml
+    assert 'link-type="outer"' in xml
+    window._fetchxml_tab.top.setValue(5000)
+    assert window._fetchxml_tab.top.maximum() == 5000
+    window._fetchxml_tab.active.setChecked(True)  # samples have no statecode
+    assert "Active records only: no statecode column" in window._fetchxml_tab.text()
+
+    copied = []
+    monkeypatch.setattr(app_module.QGuiApplication.clipboard(), "setText", copied.append)
+    window.copy_fetchxml()
+    assert copied == [window._fetchxml_tab.text()]
+    assert window._status.text() == "FetchXML query copied to clipboard."
     window._diagram_view.cleanup()
     del app
 
@@ -1632,7 +1760,7 @@ def test_export_style_relights_a_dark_view_for_paper():
     window = app_module.MainWindow()
     bar = window._options_bar
     bar._theme.setCurrentIndex(bar._theme.findData("dark"))
-    bar._background.setCurrentIndex(bar._background.findData("#16181d"))
+    bar._background.setCurrentIndex(bar._background.findData("#1c1d33"))
 
     def pick(key):
         next(a for a in window._export_bg_group.actions() if a.data() == key).trigger()
@@ -1644,6 +1772,10 @@ def test_export_style_relights_a_dark_view_for_paper():
     assert window._export_style().background == "transparent"
     pick("match")
     assert window._export_style() == bar.render_style()
+    # A dark brand diagram is re-lit to its light brand theme for paper.
+    bar._theme.setCurrentIndex(bar._theme.findData("monadelphous_dark"))
+    pick("white")
+    assert window._export_style().theme == "monadelphous"
     window._diagram_view.cleanup()
     del app
 
@@ -1694,7 +1826,7 @@ def test_white_export_of_a_dark_diagram_uses_light_colours(tmp_path, monkeypatch
     window = app_module.MainWindow()
     bar = window._options_bar
     bar._theme.setCurrentIndex(bar._theme.findData("dark"))
-    bar._background.setCurrentIndex(bar._background.findData("#16181d"))
+    bar._background.setCurrentIndex(bar._background.findData("#1c1d33"))
     sample = tmp_path / "s.xlsx"
     _ensure_sample(str(sample))
     window.load_file(str(sample))
@@ -1813,6 +1945,71 @@ def _inspector_window(tmp_path):
     _ensure_sample(str(sample))
     window.load_file(str(sample))
     return app, window
+
+
+def test_orientation_reaches_the_generated_mermaid(tmp_path):
+    app, window = _inspector_window(tmp_path)
+    bar = window._options_bar
+
+    # Mermaid 12 needs a direction statement; the er.layoutDirection config
+    # alone leaves every orientation drawn the same way.
+    assert window._mermaid_text.splitlines()[1].strip() == "direction LR"
+    bar._orientation.setCurrentIndex(bar._orientation.findData("RL"))
+    assert window._mermaid_text.splitlines()[1].strip() == "direction RL"
+    assert "direction RL" in window._mermaid_view.toPlainText()
+
+    window._diagram_view.cleanup()
+    del app
+
+
+def test_relationship_label_backgrounds_can_be_turned_off():
+    from xsltomermaid.excel_to_mermaid import Column, Relationship, Schema, Table
+
+    app = QApplication.instance() or QApplication([])
+    window = app_module.MainWindow()
+    tables = [
+        Table("dbo", "A", [
+            Column("dbo", "A", 1, "id", "int", is_primary_key=True),
+            Column("dbo", "A", 2, "b_id", "int",
+                   foreign_key_reference="dbo.B.id"),
+        ]),
+        Table("dbo", "B", [
+            Column("dbo", "B", 1, "id", "int", is_primary_key=True),
+        ]),
+    ]
+    rels = [Relationship("B", "A", "b_id", ("b_id",), ("id",))]
+    window._apply_loaded("x.xlsx", [], Schema(tables, rels), "")
+    if not window._diagram_view.available:
+        pytest.skip("PySide6 WebEngine not available")
+    bar = window._options_bar
+
+    def edge_backgrounds(svg):
+        root = ET.fromstring(svg)
+        found = []
+        for group in root.iter():
+            if group.tag.rsplit("}", 1)[-1] != "g":
+                continue
+            if "edgeLabel" not in (group.get("class") or "").split():
+                continue
+            found += [
+                r for r in group.iter()
+                if r.tag.rsplit("}", 1)[-1] == "rect"
+                and "background" in (r.get("class") or "").split()
+            ]
+        return found
+
+    svg = window._diagram_view.current_svg()
+    assert edge_backgrounds(svg)  # on by default
+    bar._label_backgrounds.setChecked(False)  # re-renders
+    svg = window._diagram_view.current_svg()
+    assert not edge_backgrounds(svg)
+    assert 'class="edgeLabel"' in svg  # the label itself stays
+    bar._label_backgrounds.setChecked(True)
+    svg = window._diagram_view.current_svg()
+    assert edge_backgrounds(svg)
+
+    window._diagram_view.cleanup()
+    del app
 
 
 def test_table_view_shows_columns_and_both_directions_of_links(tmp_path):
@@ -2198,7 +2395,7 @@ def test_details_opens_wider_than_its_minimum_and_says_open_like_more():
     app.processEvents()
     assert window._details_btn.arrowType() == app_module.Qt.DownArrow
     labels = [a.text() for a in window.menuBar().actions()[1].menu().actions()]
-    assert {"&Tables", "&Columns", "&Links", "&Mermaid", "&SQL", "&Data"} <= set(labels)
+    assert {"&Tables", "&Columns", "&Links", "&Mermaid", "&SQL", "Fetch&XML", "&Data"} <= set(labels)
     window._diagram_view.cleanup()
     del app
 
@@ -2884,9 +3081,9 @@ def test_load_errors_are_explained_in_plain_language():
 
 
 def test_clicking_a_table_with_underscores_opens_it():
-    """Mermaid drops underscores from its group ids (hsl_dayrule is drawn as
-    entity-hsldayrule-…); clicks and highlights must still find the table."""
-    from xsltomermaid.diagram_view import dom_entity_key, entity_id_from_group
+    """Mermaid 12 keeps underscores in its group ids (entity-hsl_dayrule-…);
+    clicks must map those back to the table, not look for a stripped id."""
+    from xsltomermaid.diagram_view import entity_id_from_group
     from xsltomermaid.excel_to_mermaid import Relationship
 
     app, window = _window_with_schema(
@@ -2896,10 +3093,18 @@ def test_clicking_a_table_with_underscores_opens_it():
     window._selector.set_ready(True)
     window._selector.check_tables(["hsl_dayrule", "hsl_dayrulegroup"])
     window._render_selection()
-    group = "erGraph1-entity-hsldayrule-0"
-    assert entity_id_from_group(group) == dom_entity_key("hsl_dayrule") == "hsldayrule"
-    window._on_entity_clicked(entity_id_from_group(group), False)
+    if not window._diagram_view.available:
+        pytest.skip("PySide6 WebEngine not available")
+    svg = window._diagram_view.current_svg()
+    assert svg
+    # Use the id Mermaid really drew, rather than a hand-written one.
+    match = re.search(r'id="([^"]*entity-hsl_dayrule-\d+)"', svg)
+    assert match, "drawn table group not found"
+    entity = entity_id_from_group(match.group(1))
+    assert entity == "hsl_dayrule"
+    window._on_entity_clicked(entity, False)
     assert window._columns.current_table() == "hsl_dayrule"
+    assert not window._columns._empty.isVisibleTo(window._columns)
     assert window._selector._list.currentItem().text() == "hsl_dayrule"
     window._diagram_view.cleanup()
     del app
@@ -2966,7 +3171,7 @@ def test_picking_a_connected_table_marks_it_orange_in_the_diagram(monkeypatch):
     rows = {tree.topLevelItem(0).child(i).data(0, window._relations._ROLE_TABLE):
             tree.topLevelItem(0).child(i) for i in range(tree.topLevelItem(0).childCount())}
     tree.setCurrentItem(rows["hsl_dayrulegroup"])
-    assert marked[-1] == "hsldayrulegroup"  # Mermaid's DOM name: orange
+    assert marked[-1] == "hsl_dayrulegroup"  # the drawn entity id: orange
     tree.setCurrentItem(rows["lonely_table"])
     assert marked[-1] == ""  # not drawn: nothing to mark
     window._focus_table("hsl_dayrulegroup")
@@ -2995,13 +3200,13 @@ def test_rows_are_tinted_for_a_column_a_reference_and_a_clicked_row(monkeypatch)
     monkeypatch.setattr(window._diagram_view, "mark_rows", lambda kind, rows: marks.append((kind, rows)))
     window._focus_table("hsl_dayrule")
     window._columns.select_column("grp id")
-    assert ("xrow", [("hsldayrule", "grp_id")]) in marks[-2:]  # drawn name, DOM key
+    assert ("xrow", [("hsl_dayrule", "grp_id")]) in marks[-2:]  # drawn name, entity id
     tree = window._relations._links
     tree.setCurrentItem(tree.topLevelItem(0).child(0))  # Has foreign keys to: the first parent
-    assert marks[-1] == ("xjoin", [("hsldayrule", "grp_id"), ("hsldayrulegroup", "hsl_dayrulegroupid")])
+    assert marks[-1] == ("xjoin", [("hsl_dayrule", "grp_id"), ("hsl_dayrulegroup", "hsl_dayrulegroupid")])
     # As the page reports it: the group id, then the row's drawn name.
     window._diagram_view._on_bridge(
-        "click", "erGraph1-entity-hsldayrulegroup-1|hsl_dayrulegroupid"
+        "click", "erGraph1-entity-hsl_dayrulegroup-1|hsl_dayrulegroupid"
     )
     assert window._columns.current_table() == "hsl_dayrulegroup"
     assert window._columns._tree.currentItem().text(0) == "hsl_dayrulegroupid"
@@ -3065,17 +3270,40 @@ def test_diagram_theme_follows_a_live_switch_until_the_user_picks_one(monkeypatc
     assert light["theme"] == "base" and light["themeVariables"]["primaryColor"] == "#eef1f5"
     assert light["themeVariables"]["fontSize"] == "12px"
     dark = _mermaid_config(RenderStyle(theme="dark"))
-    assert dark["theme"] == "dark" and dark["themeVariables"] == {"fontSize": "12px"}
+    assert dark["theme"] == "dark" and dark["themeVariables"]["fontSize"] == "12px"
+    assert "Segoe UI" in dark["themeVariables"]["fontFamily"]
+    # Off: let relationship lines show through their labels.
+    bare = _mermaid_config(RenderStyle(theme="dark", label_backgrounds=False))
+    assert bare["themeVariables"]["edgeLabelBackground"] == "transparent"
+    # Monadelphous themes use Mermaid's base theme with the brand palette.
+    brand = _mermaid_config(RenderStyle(theme="monadelphous"))
+    assert brand["theme"] == "base"
+    assert brand["themeVariables"]["primaryBorderColor"] == "#e31937"
+    assert brand["themeVariables"]["primaryTextColor"] == "#1c1d33"
+    assert "divider" in brand["themeCSS"]
+    brand_dark = _mermaid_config(RenderStyle(theme="monadelphous_dark"))
+    assert brand_dark["theme"] == "base"
+    assert brand_dark["themeVariables"]["background"] == "#1c1d33"
+    assert brand_dark["themeVariables"]["primaryColor"] == "#efe5e0"
+    assert brand_dark["themeVariables"]["primaryTextColor"] == "#1c1d33"
+    assert brand_dark["themeVariables"]["primaryBorderColor"] == "#e31937"
+    # Table text is dark on beige; relationship labels stay light on the canvas.
+    assert "#eaeaea" in brand_dark["themeCSS"]
 
     app = QApplication.instance() or QApplication([])
     app.setPalette(theme._light_palette(app))
     window = app_module.MainWindow()
     bar = window._options_bar
+    assert bar.render_style().theme == "monadelphous"  # branded by default
+    assert bar.background_value() == "#ffffff"
     monkeypatch.setattr(app_module, "system_is_dark", lambda _app: True)
     redraws = []
     bar.changed.connect(lambda: redraws.append(1))
     window.retheme()
-    assert bar.render_style().theme == "dark" and bar.background_value() == "#16181d"
+    assert (
+        bar.render_style().theme == "monadelphous_dark"
+        and bar.background_value() == "#1c1d33"
+    )
     assert redraws  # redrawn in the new colours
     bar._theme.setCurrentIndex(3)  # the user picks Forest: it stays
     monkeypatch.setattr(app_module, "system_is_dark", lambda _app: False)
@@ -3222,6 +3450,28 @@ def test_sql_and_mermaid_text_is_coloured_by_token():
                              'erDiagram\n    A ||--o{ B : "fk"\n    A {\n        int id PK\n    }')
     assert mmd["erDiagram"] == c["keyword"] and mmd["||--o{"] == c["keyword"]
     assert mmd['"fk"'] == c["string"] and mmd["PK"] == c["keyword"] and mmd["A"] == c["name"]
+    del app
+
+
+def test_xml_text_is_coloured_by_token():
+    from xsltomermaid.highlight import XML
+
+    app = QApplication.instance() or QApplication([])
+    xml, c, _ = _highlighted(
+        XML,
+        '<fetch top="100">\n'
+        '  <entity name="account">\n'
+        '    <link-entity name="contact" link-type="outer" />\n'
+        "    <!-- a note over\n    two lines -->\n"
+        "  </entity>\n"
+        "</fetch>",
+    )
+    assert xml["fetch"] == c["keyword"] and xml["link-entity"] == c["keyword"]
+    assert xml["top"] == c["name"] and xml["name"] == c["name"]
+    assert xml['"100"'] == c["string"] and xml['"outer"'] == c["string"]
+    assert xml["<"] == c["punct"] and xml["/>"] == c["punct"]
+    assert xml["<!-- a note over"] == c["comment"]
+    assert xml["    two lines -->"] == c["comment"]  # runs over two lines
     del app
 
 

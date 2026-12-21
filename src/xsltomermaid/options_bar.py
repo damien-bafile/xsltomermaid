@@ -58,11 +58,14 @@ class DiagramOptionsBar(QWidget):
         ("Dark", "dark"),
         ("Forest", "forest"),
         ("Base", "base"),
+        ("Monadelphous", "monadelphous"),
+        ("Monadelphous Dark", "monadelphous_dark"),
     ]
     _BACKGROUNDS = [
         ("White", "#ffffff"),
         ("Transparent", "transparent"),
-        ("Dark", "#16181d"),
+        ("Steel blue", "#1c1d33"),
+        ("Light concrete", "#eaeaea"),
     ]
 
     def __init__(self, parent=None):
@@ -110,6 +113,13 @@ class DiagramOptionsBar(QWidget):
         self._show_rel_labels.setChecked(True)
         self._show_rel_labels.setToolTip("Relationship labels: name the foreign-key column on each line.")
         self._show_rel_labels.setAccessibleName("Relationship labels")
+        self._label_backgrounds = QCheckBox("Label backgrounds")
+        self._label_backgrounds.setChecked(True)
+        self._label_backgrounds.setToolTip(
+            "Fill a box behind each relationship label, hiding the line where "
+            "the text sits. Turn off to let the line run through."
+        )
+        self._label_backgrounds.setAccessibleName("Relationship label backgrounds")
         self._prefix_schema = QCheckBox("Prefi&x schema name")
         self._prefix_schema.setToolTip("Title tables as schema.Table instead of Table.")
         self._keys_only = QCheckBox("&Keys only")
@@ -131,6 +141,7 @@ class DiagramOptionsBar(QWidget):
             self._fit_width,
             self._show_comments,
             self._show_rel_labels,
+            self._label_backgrounds,
             self._prefix_schema,
             self._keys_only,
             self._hide_audit,
@@ -195,8 +206,8 @@ class DiagramOptionsBar(QWidget):
         self._more.setArrowType(Qt.RightArrow)
         self._more.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self._more.setToolTip(
-            "Theme, canvas background, spacing, font size, width, notes, schema "
-            "prefix and audit links."
+            "Theme, canvas background, spacing, font size, width, notes, label "
+            "backgrounds, schema prefix and audit links."
         )
         self._more.setStyleSheet(
             # A transparent border that turns accent on keyboard focus (3.4:1+);
@@ -238,8 +249,8 @@ class DiagramOptionsBar(QWidget):
         row2.addStretch(1)
         row3 = QHBoxLayout()
         row3.setSpacing(12)
-        for chk in (self._fit_width, self._show_comments, self._prefix_schema,
-                    self._hide_audit, self._hide_system):
+        for chk in (self._fit_width, self._show_comments, self._label_backgrounds,
+                    self._prefix_schema, self._hide_audit, self._hide_system):
             row3.addWidget(chk)
         row3.addStretch(1)
         more.addLayout(row2)
@@ -399,12 +410,12 @@ class DiagramOptionsBar(QWidget):
         return RenderStyle(
             theme=self._theme.currentData(),
             background=self._background.currentData(),
-            layout_direction=self._orientation.currentData(),
             entity_padding=padding,
             min_entity_width=min_w,
             min_entity_height=min_h,
             use_max_width=self._fit_width.isChecked(),
             font_size=self._font.value(),
+            label_backgrounds=self._label_backgrounds.isChecked(),
         )
 
     def diagram_options(self) -> DiagramOptions:
@@ -415,6 +426,7 @@ class DiagramOptionsBar(QWidget):
             keys_only=self._keys_only.isChecked(),
             hide_columns=HIDDEN_BY_DEFAULT if self._hide_audit.isChecked() else frozenset(),
             hide_system=self._hide_system.isChecked(),
+            layout_direction=self._orientation.currentData(),
         )
 
     def hide_audit_links(self) -> bool:
@@ -443,6 +455,7 @@ class DiagramOptionsBar(QWidget):
             ("fit_width", self._fit_width),
             ("notes", self._show_comments),
             ("rel_labels", self._show_rel_labels),
+            ("label_backgrounds", self._label_backgrounds),
             ("prefix_schema", self._prefix_schema),
             ("keys_only", self._keys_only),
             ("hide_audit", self._hide_audit),
@@ -482,6 +495,80 @@ class DiagramOptionsBar(QWidget):
                 widget.blockSignals(False)
         self._on_more_toggled(self._more.isChecked())
 
+    def project_state(self) -> dict:
+        """The bar's choices as plain values, for a project file."""
+        return {
+            "follow_system": self._follow_system,
+            "orientation": self._orientation.currentData(),
+            "theme": self._theme.currentData(),
+            "background": self._background.currentData(),
+            "spacing": list(self._spacing.currentData()),
+            "font": self._font.value(),
+            "fit_width": self._fit_width.isChecked(),
+            "notes": self._show_comments.isChecked(),
+            "rel_labels": self._show_rel_labels.isChecked(),
+            "label_backgrounds": self._label_backgrounds.isChecked(),
+            "prefix_schema": self._prefix_schema.isChecked(),
+            "keys_only": self._keys_only.isChecked(),
+            "hide_audit": self._hide_audit.isChecked(),
+            "hide_system": self._hide_system.isChecked(),
+            "more_open": self._more.isChecked(),
+        }
+
+    def restore_project_state(self, state: dict):
+        """Apply a project's choices without emitting ``changed``.
+
+        Unknown or stale values are ignored, so older/newer hand-edited
+        projects still open with sensible defaults for what they lack.
+        """
+        if not isinstance(state, dict):
+            return
+        combos = {
+            "orientation": self._orientation,
+            "theme": self._theme,
+            "background": self._background,
+            "spacing": self._spacing,
+        }
+        blocked = []
+        for key, combo in combos.items():
+            if key not in state:
+                continue
+            value = state[key]
+            if key == "spacing" and isinstance(value, list):
+                value = tuple(value)
+            index = combo.findData(value)
+            if index < 0:
+                continue
+            blocked.append((combo, combo.blockSignals(True)))
+            combo.setCurrentIndex(index)
+        spin_value = state.get("font")
+        if isinstance(spin_value, int) and not isinstance(spin_value, bool):
+            blocked.append((self._font, self._font.blockSignals(True)))
+            self._font.setValue(spin_value)
+        checks = {
+            "fit_width": self._fit_width,
+            "notes": self._show_comments,
+            "rel_labels": self._show_rel_labels,
+            "label_backgrounds": self._label_backgrounds,
+            "prefix_schema": self._prefix_schema,
+            "keys_only": self._keys_only,
+            "hide_audit": self._hide_audit,
+            "hide_system": self._hide_system,
+            "more_open": self._more,
+        }
+        for key, widget in checks.items():
+            value = state.get(key)
+            if isinstance(value, bool):
+                blocked.append((widget, widget.blockSignals(True)))
+                widget.setChecked(value)
+        for widget, previous in blocked:
+            widget.blockSignals(previous)
+        follow = state.get("follow_system")
+        if isinstance(follow, bool):
+            self._follow_system = follow
+        self._on_more_toggled(self._more.isChecked())
+        self._sync_chips()
+
     def apply_system_defaults(self, dark: bool, notify: bool = False) -> bool:
         """Default the diagram's own theme + background to match the OS.
 
@@ -497,8 +584,13 @@ class DiagramOptionsBar(QWidget):
             (w, w.blockSignals(True))
             for w in (self._theme, self._background)
         ]
-        self._theme.setCurrentIndex(2 if dark else 0)  # Dark : Default
-        self._background.setCurrentIndex(2 if dark else 0)  # Dark : White
+        # The Monadelphous themes pair with the brand canvases.
+        self._theme.setCurrentIndex(
+            self._theme.findData("monadelphous_dark" if dark else "monadelphous")
+        )
+        self._background.setCurrentIndex(
+            self._background.findData("#1c1d33" if dark else "#ffffff")
+        )
         for widget, _ in blocked:
             widget.blockSignals(False)
         changed = before != (self._theme.currentIndex(), self._background.currentIndex())

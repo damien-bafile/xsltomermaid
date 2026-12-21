@@ -42,12 +42,14 @@ class RenderStyle:
 
     theme: str = "default"  # default | neutral | dark | forest | base
     background: str = "#ffffff"  # page background (CSS colour or "transparent")
-    layout_direction: str = "LR"  # TB | LR | BT | RL
     entity_padding: int = 15
     min_entity_width: int = 100
     min_entity_height: int = 75
     use_max_width: bool = True
     font_size: int = 12
+    # Fill a box behind each relationship label so a line doesn't run through
+    # the text. Transparent when off.
+    label_backgrounds: bool = True
 
 import shiboken6
 from PySide6.QtCore import (
@@ -129,21 +131,11 @@ def sweep_stale_temp_dirs(now: float | None = None) -> int:
 def entity_id_from_group(group_id: str) -> str | None:
     """``"erGraph1-entity-Customer-0"`` → ``"Customer"`` (None if not one).
 
-    The result is the DOM key (see :func:`dom_entity_key`), not the id in the
-    Mermaid text.
+    The result is the entity id as written in the Mermaid text. Mermaid 12
+    keeps underscores there (``entity-msdyn_resourcerequirement-0``).
     """
     match = _ENTITY_GROUP_RE.match(group_id or "")
     return match.group(1) if match else None
-
-
-def dom_entity_key(entity_id: str) -> str:
-    """The name Mermaid puts in a table's ``entity-<name>-<n>`` group id.
-
-    Mermaid drops underscores there, so ``hsl_dayrule`` is drawn as
-    ``entity-hsldayrule-…``. Entity ids only hold letters, digits and
-    underscores (``_entity_id``), so removing underscores is the whole rule.
-    """
-    return entity_id.replace("_", "")
 
 
 if WEBENGINE_AVAILABLE:
@@ -174,19 +166,78 @@ _APP_LIGHT_THEME = {
     "attributeBackgroundColorEven": "#f6f7f9",
 }
 
+# Monadelphous diagram themes (2025 brand guidelines): light concrete tables
+# with a signature-red border and relationship lines, steel-blue text and
+# beige alternating rows. The dark variant is the same language on steel blue.
+_BRAND_FONT_STACK = '"Segoe UI", "Trebuchet MS", Verdana, Arial, sans-serif'
+_BRAND_LIGHT_THEME = {
+    "background": "#ffffff",
+    "primaryColor": "#eaeaea",  # table box: light concrete
+    "primaryBorderColor": "#e31937",  # signature red
+    "primaryTextColor": "#1c1d33",  # steel blue
+    "lineColor": "#b21f33",  # accent red, 6.69:1 on white
+    "tertiaryColor": "#ffffff",
+    "edgeLabelBackground": "#ffffff",
+    "attributeBackgroundColorOdd": "#ffffff",
+    "attributeBackgroundColorEven": "#efe5e0",  # brand beige
+    "fontFamily": _BRAND_FONT_STACK,
+}
+_BRAND_DARK_THEME = {
+    "background": "#1c1d33",
+    "primaryColor": "#efe5e0",  # warm beige cards on the dark canvas
+    "primaryBorderColor": "#e31937",
+    "primaryTextColor": "#1c1d33",  # steel blue on the paper-like cards
+    "lineColor": "#b2b3b5",  # concrete, 7.86:1 on steel blue
+    "tertiaryColor": "#1c1d33",
+    "edgeLabelBackground": "#1c1d33",
+    "attributeBackgroundColorOdd": "#ffffff",
+    "attributeBackgroundColorEven": "#f7f4f2",
+    "fontFamily": _BRAND_FONT_STACK,
+}
+# Keep the brand's red for the card outline, but make the inner grid quieter
+# so the beige cards don't read as a red-lined spreadsheet.
+_BRAND_GRID_CSS = ".node .divider path:last-child { stroke: #b2b3b5 !important; }"
+# Table text is steel blue on the beige cards; relationship labels stay on the
+# steel-blue canvas, so their text must remain light. themeCSS is scoped to the
+# diagram and copied into exports by current_svg's computed-style pass.
+_BRAND_DARK_EDGE_CSS = (
+    ".edgeLabel .label text, .edgeLabel .label { fill: #eaeaea !important; }"
+)
+
 
 def _mermaid_config(style: RenderStyle) -> dict:
     """The ``mermaid.initialize`` config for a RenderStyle (theme + er block)."""
+    brand = {
+        "monadelphous": _BRAND_LIGHT_THEME,
+        "monadelphous_dark": _BRAND_DARK_THEME,
+    }.get(style.theme)
     app_light = style.theme == "default"
-    theme_vars = dict(_APP_LIGHT_THEME) if app_light else {}
+    if brand is not None:
+        theme_vars = dict(brand)
+        theme_name = "base"
+    elif app_light:
+        theme_vars = dict(_APP_LIGHT_THEME)
+        theme_name = "base"
+    else:
+        theme_vars = {}
+        theme_name = style.theme
     # Mermaid 12's unified ER renderer takes its text size from the theme
     # variable, not the `er.fontSize` block the old renderer used.
     theme_vars["fontSize"] = f"{style.font_size}px"
+    theme_vars.setdefault("fontFamily", _BRAND_FONT_STACK)
+    if not style.label_backgrounds:
+        theme_vars["edgeLabelBackground"] = "transparent"
+    theme_css = ""
+    if brand is not None:
+        theme_css = _BRAND_GRID_CSS
+        if style.theme == "monadelphous_dark":
+            theme_css += _BRAND_DARK_EDGE_CSS
     return {
         "startOnLoad": False,
         "securityLevel": "loose",
-        "theme": "base" if app_light else style.theme,
+        "theme": theme_name,
         "themeVariables": theme_vars,
+        **({"themeCSS": theme_css} if theme_css else {}),
         "maxTextSize": 2000000,
         "maxEdges": 10000,
         # Mermaid 12's unified ER renderer emits HTML (foreignObject) labels by
@@ -194,7 +245,6 @@ def _mermaid_config(style: RenderStyle) -> dict:
         # label move/rotate code needs real SVG text, so keep labels as SVG.
         "htmlLabels": False,
         "er": {
-            "layoutDirection": style.layout_direction,
             "entityPadding": style.entity_padding,
             "minEntityWidth": style.min_entity_width,
             "minEntityHeight": style.min_entity_height,
@@ -230,7 +280,7 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
      right/down and scrolls, without being clipped on the left or top. */
   body { margin: 0; padding: 12px; min-height: 100%; box-sizing: border-box;
          background: __CANVAS__; display: flex; }
-  #container { margin: auto; font-family: "Trebuchet MS", Verdana, Arial, sans-serif; }
+  #container { margin: auto; font-family: "Segoe UI", "Trebuchet MS", Verdana, Arial, sans-serif; }
   /* The selected table: a glow that doesn't move the layout. Page CSS, so
      exports (which copy only inline attributes) never carry it. */
   #container g.node[id*="-entity-"] { cursor: pointer; }
@@ -307,9 +357,9 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
       if (g.scrollIntoViewIfNeeded) g.scrollIntoViewIfNeeded(true);
     }
   };
-  // Find a table's group by its DOM key. Mermaid 12 prefixes ids with the
+  // Find a table's group by its entity id. Mermaid 12 prefixes ids with the
   // diagram id and numbers them ("erGraph1-entity-Customer-0"); matching on
-  // the "-entity-<key>-" part works without knowing either.
+  // the "-entity-<id>-" part works without knowing either.
   function entityGroup(entityId) {
     return document.querySelector('#container g.node[id*="-entity-' + entityId + '-"]')
         || document.querySelector('#container g[id*="-entity-' + entityId + '-"]');
@@ -598,10 +648,12 @@ def _shell_html(canvas: str = "#ffffff", dark: bool = False) -> str:
     ev.stopImmediatePropagation();
   }, true);
   window.renderDiagram = function (text, config, background, canvas, fit, focus,
-                                   labelKeys, labelEdits) {
+                                   labelKeys, labelEdits, labelBackgrounds) {
     var seq = ++window._renderSeq;
     window._mermaidDone = false;
     window._mermaidError = null;
+    // Read back by current_svg, so exports match what the view shows.
+    window._labelBackgrounds = labelBackgrounds !== false;
     try {
       document.body.style.background = background;
       var page = background === 'transparent' ? (canvas || '#ffffff') : background;
@@ -836,15 +888,26 @@ def svg_to_drawio(svg: str, page_name: str = "Page-1") -> str:
     return ET.tostring(mxfile, encoding="unicode")
 
 
-def schema_to_drawio(schema, page_name: str = "Page-1", dark: bool = False) -> str:
+def schema_to_drawio(
+    schema, page_name: str = "Page-1", dark: bool = False, brand: bool = False
+) -> str:
     """Build a native Draw.io ER-like diagram from schema tables + relationships.
 
     ``dark=True`` emits dark-filled boxes, light text/strokes, and a dark page
     background so the diagram is coherent on Draw.io's dark canvas (mirrors
     :func:`schema_to_excalidraw`'s dark option); the default stays light.
+    ``brand=True`` uses the Monadelphous palette for either scheme.
     """
     # Box fill / stroke / text / edge colours, and the page background.
-    if dark:
+    if brand and dark:
+        c_fill, c_stroke, c_font, c_edge, c_bg = (
+            "#1c1d33", "#e31937", "#eaeaea", "#b2b3b5", "#1c1d33",
+        )
+    elif brand:
+        c_fill, c_stroke, c_font, c_edge, c_bg = (
+            "#ffffff", "#e31937", "#1c1d33", "#b21f33", "",
+        )
+    elif dark:
         c_fill, c_stroke, c_font, c_edge, c_bg = (
             "#2b2b2b", "#9aa0a6", "#e8eaed", "#9aa0a6", "#1e1e1e",
         )
@@ -1264,7 +1327,7 @@ class DiagramView(QWidget):
     # A table in the diagram was clicked (entity id, or "" for empty canvas);
     # the bool is True for a double-click.
     entity_clicked = Signal(str, bool)
-    row_clicked = Signal(str, str)  # entity id (DOM key), column name in the diagram
+    row_clicked = Signal(str, str)  # entity id, column name in the diagram
     labels_changed = Signal()  # a relationship label was moved, rotated or reset
 
     def __init__(self, parent=None):
@@ -1541,7 +1604,7 @@ class DiagramView(QWidget):
     def mark_rows(self, kind: str, rows: list[tuple[str, str]]):
         """Tint rows in the drawn diagram: ``kind`` "xrow" (a picked column,
         blue) or "xjoin" (a reference's join columns, orange); ``rows`` is
-        ``[(entity DOM key, column name as drawn), ...]``; [] clears."""
+        ``[(entity id, column name as drawn), ...]``; [] clears."""
         if self._view is None or not self._shell_loaded:
             return
         self._view.page().runJavaScript(
@@ -1624,7 +1687,7 @@ class DiagramView(QWidget):
         edits = {
             key: {"a": a, "dx": dx, "dy": dy} for key, (a, dx, dy) in self._label_edits.items()
         }
-        script = "renderDiagram({}, {}, {}, {}, {}, {}, {}, {})".format(
+        script = "renderDiagram({}, {}, {}, {}, {}, {}, {}, {}, {})".format(
             json.dumps(mermaid_text),
             json.dumps(_mermaid_config(style)),
             json.dumps(style.background),
@@ -1633,6 +1696,7 @@ class DiagramView(QWidget):
             json.dumps(self._focus_entity),
             json.dumps(self._label_keys),
             json.dumps(edits),
+            json.dumps(bool(style.label_backgrounds)),
         )
         self._view.page().runJavaScript(script)
         self._poll_mermaid(gen, 0)
@@ -1830,7 +1894,8 @@ class DiagramView(QWidget):
         #    hsl(), so it falls back to a dark fill (a dark redaction bar in
         #    light exports). An inline `style` fill wins over the stylesheet, so
         #    pin each box to the page background (masking the line, correct in
-        #    both themes).
+        #    both themes) — unless the user turned label backgrounds off, in
+        #    which case the boxes are dropped so the line shows through.
         #  * QtSvg ignores `dominant-baseline: middle`, so every centred text
         #    (table cells, entity titles, edge labels) drops to its baseline and
         #    rides above where Mermaid placed it. Switch those to an alphabetic
@@ -1888,8 +1953,10 @@ class DiagramView(QWidget):
             "['font-family','font-size','font-weight','font-style'].forEach(function(p){"
             "var v=cs.getPropertyValue(p);if(v&&!el.getAttribute(p))el.setAttribute(p,v);});}}"
             "var bg=getComputedStyle(document.body).backgroundColor;if(skip(bg))bg='';"
+            "var labelBg=window._labelBackgrounds!==false;"
             "Array.prototype.forEach.call(s.querySelectorAll('g.edgeLabel rect.background'),"
-            "function(b){b.style.setProperty('opacity','1');"
+            "function(b){if(!labelBg){b.parentNode.removeChild(b);return;}"
+            "b.style.setProperty('opacity','1');"
             "b.style.setProperty('fill',bg||'none');});"
             "var offs={};"
             "Array.prototype.forEach.call(s.querySelectorAll('text'),function(t){"

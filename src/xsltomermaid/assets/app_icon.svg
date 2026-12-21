@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3b8bff"/>
-      <stop offset="1" stop-color="#1f5fd0"/>
+      <stop offset="0" stop-color="#E31937"/>
+      <stop offset="1" stop-color="#B21F33"/>
     </linearGradient>
   </defs>
 
@@ -24,18 +24,18 @@
   <!-- Entity A (top-left) -->
   <g>
     <rect x="44" y="54" width="92" height="62" rx="11" fill="#ffffff"/>
-    <rect x="44" y="54" width="92" height="22" rx="11" fill="#e8f0ff"/>
-    <rect x="44" y="66" width="92" height="10" fill="#e8f0ff"/>
-    <rect x="58" y="88" width="64" height="7" rx="3.5" fill="#9db8e6"/>
-    <rect x="58" y="101" width="44" height="7" rx="3.5" fill="#c6d6f2"/>
+    <rect x="44" y="54" width="92" height="22" rx="11" fill="#FFE3E7"/>
+    <rect x="44" y="66" width="92" height="10" fill="#FFE3E7"/>
+    <rect x="58" y="88" width="64" height="7" rx="3.5" fill="#E8AAB4"/>
+    <rect x="58" y="101" width="44" height="7" rx="3.5" fill="#F2CCD2"/>
   </g>
 
   <!-- Entity B (bottom-right) -->
   <g>
     <rect x="146" y="150" width="92" height="62" rx="11" fill="#ffffff"/>
-    <rect x="146" y="150" width="92" height="22" rx="11" fill="#e8f0ff"/>
-    <rect x="146" y="162" width="92" height="10" fill="#e8f0ff"/>
-    <rect x="160" y="184" width="64" height="7" rx="3.5" fill="#9db8e6"/>
-    <rect x="160" y="197" width="44" height="7" rx="3.5" fill="#c6d6f2"/>
+    <rect x="146" y="150" width="92" height="22" rx="11" fill="#FFE3E7"/>
+    <rect x="146" y="162" width="92" height="10" fill="#FFE3E7"/>
+    <rect x="160" y="184" width="64" height="7" rx="3.5" fill="#E8AAB4"/>
+    <rect x="160" y="197" width="44" height="7" rx="3.5" fill="#F2CCD2"/>
   </g>
 </svg>

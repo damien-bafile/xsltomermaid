@@ -934,6 +934,9 @@ class DiagramOptions:
     note_hidden: bool = True
     # Leave out Dynamics system columns (see system_columns).
     hide_system: bool = False
+    # Mermaid ER layout direction: TB, BT, LR or RL. Written as a ``direction``
+    # statement because Mermaid 12 ignores the ``er.layoutDirection`` config.
+    layout_direction: str = "TB"
 
 
 # Under Keys only, a table with more key rows than this keeps its primary key
@@ -995,12 +998,13 @@ def drawn_columns(
 def _entity_ids(schema: Schema, opts: DiagramOptions) -> dict[str, str]:
     """``{table name (lowercase): entity id}``, every id unique.
 
-    Two names can clean up to the same id (``Order Line`` / ``Order_Line``),
-    and Mermaid drops underscores from the drawn group id, so ``hsl_day_rule``
-    and ``hsldayrule`` would also collide there. A clash gets ``_2``, ``_3``.
+    Two names can clean up to the same id (``Order Line`` / ``Order_Line``).
+    Ids are also kept distinct without underscores, since Mermaid has dropped
+    them from drawn group ids in some versions, which would make
+    ``hsl_day_rule`` and ``hsldayrule`` collide there. A clash gets ``_2``, ``_3``.
     """
     ids: dict[str, str] = {}
-    taken: set[str] = set()  # by the underscore-free form Mermaid draws
+    taken: set[str] = set()  # by the underscore-free form Mermaid may draw
     for table in schema.tables:
         base = _entity_id(table.full_name if opts.prefix_schema else table.name)
         candidate, n = base, 2
@@ -1025,6 +1029,8 @@ def generate_mermaid(schema: Schema, options: DiagramOptions | None = None) -> s
     """Render a :class:`Schema` as a Mermaid ``erDiagram``."""
     opts = options or DiagramOptions()
     lines: list[str] = ["erDiagram"]
+    if opts.layout_direction:
+        lines.append(f"    direction {opts.layout_direction}")
 
     # Map table names to their Mermaid ids, so relationships and entity blocks
     # agree even when the schema prefix is switched on.
@@ -1106,9 +1112,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <title>Database ER Diagram</title>
 <style>
   :root {{ color-scheme: light dark; }}
-  body {{ font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-         margin: 0; padding: 24px; background: #ffffff; color: #1a1a1a; }}
-  @media (prefers-color-scheme: dark) {{ body {{ background: #16181d; color: #e6e6e6; }} }}
+  body {{ font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+         margin: 0; padding: 24px; background: #ffffff; color: #1c1d33; }}
+  @media (prefers-color-scheme: dark) {{ body {{ background: #1c1d33; color: #eaeaea; }} }}
   h1 {{ font-size: 18px; font-weight: 600; }}
   .diagram {{ overflow: auto; }}
 </style>

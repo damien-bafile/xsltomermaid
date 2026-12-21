@@ -110,3 +110,73 @@ session.
 
 **Do:** open an exported `.svg` in Chrome and confirm label boxes, text
 centering, and colours render correctly in a real browser.
+
+---
+
+## 8. More graphical features for the Mermaid chart  ·  backlog
+
+Ideas from the December 2026 review. Ordered by recommended value; the first
+three are the suggested next step.
+
+### High value
+
+- [ ] **Colour tables by schema / prefix / cluster, with a legend**
+  Give each table header or border an accent colour by `msdyn_`, `hsl_`, `adx_`
+  or map cluster. Add a small legend. Use Mermaid ER `style`/`classDef` or page
+  CSS, and make sure exported SVG/PNG/PDF keeps the colours.
+
+- [ ] **Focus mode**
+  When a table is selected, dim everything outside its 1-hop (or configurable
+  2-hop) neighbourhood; add a depth control and a search spotlight that calls
+  out matching tables. Keeps context without hiding it.
+
+- [ ] **More layout control**
+  Add an ELK/Dagre layout-engine choice and separate `nodeSpacing` /
+  `rankSpacing` controls, beyond the current compact/normal/spacious presets.
+  These map onto Mermaid's ER config.
+
+- [ ] **Relationship semantics**
+  Dash nullable/optional foreign keys, mute audit/system links, offer optional
+  cardinality text (`1 → many`) alongside the crow's feet, and style
+  self-references differently.
+
+- [ ] **Documentation chrome**
+  Optional diagram title, subtitle and a “Source: <file> · N tables · date”
+  footer; optionally a Monadelphous footer/watermark on exports. Useful when
+  the diagram goes straight into a report.
+
+### Good next tier
+
+- [ ] **Group entities in schema/cluster boxes**
+  Use Mermaid ER subgraphs to frame schema or map-cluster groups. Keep it
+  optional because large groups get cramped.
+
+- [ ] **Row display modes**
+  Tint PK/FK rows, toggle zebra striping, and hide data types or notes
+  independently of Keys only.
+
+- [ ] **Legend and minimap**
+  A PK/FK/UK and cardinality legend, plus a small overview for very large
+  selections.
+
+- [ ] **Collapsible tables**
+  Click a table header to collapse its rows in the live view; exports stay
+  expanded.
+
+### Advanced
+
+- [ ] **Collapse join tables**
+  Turn a representable many-to-many bridge into a direct `many ↔ many`
+  relationship to remove clutter.
+
+- [ ] **Annotations**
+  Sticky notes or callouts anchored to tables, saved with presets and included
+  in exports.
+
+**Mermaid limits:** ER diagrams do not support manual node dragging/pinning;
+that would need a different renderer or the existing Map/Query views. ER edge
+routing is also less configurable than flowcharts — spacing, colour, width and
+dash can be controlled, but not full orthogonal/curved routing.
+
+**Recommended next three:** colour by schema + legend, focus mode, and
+layout/spacing controls.

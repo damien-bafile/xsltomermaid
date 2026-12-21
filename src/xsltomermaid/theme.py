@@ -24,38 +24,46 @@ from PySide6.QtWidgets import (
 from .diagram_view import resource_path
 
 
+# Monadelphous brand colours (2025 guidelines). The signature red carries the
+# app's actions and selection; steel blue and the concrete/beige neutrals make
+# up the surfaces. White text clears 4.5:1 on _ACCENT_FILL.
+_BRAND_RED = "#e31937"  # Pantone 186 C
+_BRAND_ACCENT_RED = "#b21f33"  # Pantone 201 C (darker red for lines/text)
+_BRAND_STEEL = "#1c1d33"  # Pantone 2767 C
+_BRAND_LIGHT_CONCRETE = "#eaeaea"  # PMS Cool Gray 1 C
+_BRAND_CONCRETE = "#b2b3b5"  # PMS Cool Gray 5 C
+_BRAND_BEIGE = "#efe5e0"  # Pantone 7527 C
+
+
 # Accent family and state colours, kept together so a tweak lives in one place
 # rather than scattered across widget stylesheets.
-_ACCENT = "#2f81f7"  # blue accent: checkboxes, selection, spinner, rings
+_ACCENT = _BRAND_RED  # checkboxes, selection, spinner, rings
 
 
-# The filled primary button carries white text, so its fill is a darker blue
-# that clears 4.5:1 with white (4.76) in every state; the lighter _ACCENT only
-# managed 3.75.
-_ACCENT_FILL = "#1f6fe0"  # primary button
+# The filled primary button carries white text: signature red is 4.71:1.
+_ACCENT_FILL = _BRAND_RED  # primary button
 
 
-# Diagram highlights, per page brightness. Blue marks the selection (solid
-# outline), orange a picked reference and its join rows (dashed outline), so
-# the two differ by line style as well as hue. Each clears 3:1 against every
-# Mermaid cell fill on its page: light #fff/#f2f2f2/#ececff, dark
-# #525252/#383838/#1f2020.
+# Diagram highlights, per page brightness. Red marks the selection (solid
+# outline), teal a picked reference and its join rows (dashed outline), so the
+# two differ by line style as well as hue. Each clears 3:1 against every Mermaid
+# cell fill on its page: light #fff/#f2f2f2/#ececff, dark #525252/#383838/#1f2020.
 _HIGHLIGHT = {
-    "light": {"select": "#1f6fe0", "reference": "#c25e00"},  # 4.09+ / 3.68+
-    "dark": {"select": "#8ab8ff", "reference": "#ffb066"},  # 3.86+ / 4.34+
+    "light": {"select": _BRAND_ACCENT_RED, "reference": "#0f6daa"},
+    "dark": {"select": "#ff6b7a", "reference": "#6fe0d6"},
 }
 
 
-_ACCENT_HOVER = "#1a64d6"  # primary button, hover (5.47:1 with white)
+_ACCENT_HOVER = "#c8102e"  # primary button, hover (5.88:1 with white)
 
 
-_ACCENT_PRESSED = "#1559c2"  # primary button, pressed (6.48:1)
+_ACCENT_PRESSED = _BRAND_ACCENT_RED  # primary button, pressed (6.69:1)
 
 
-_ACCENT_RING = "#cfe0ff"  # light focus ring on a filled accent button
+_ACCENT_RING = "#ffe3e7"  # light focus ring on a filled accent button
 
 
-_ACCENT_WASH = "rgba(47,129,247,0.16)"  # translucent accent fill (drag-hover)
+_ACCENT_WASH = "rgba(227,25,55,0.14)"  # translucent accent fill (drag-hover)
 
 
 _DISABLED_BG = "rgba(128,128,128,0.18)"  # filled button, disabled
@@ -106,15 +114,27 @@ def _apply_primary_button_style(button) -> None:
 
 
 # Semantic colours come in a light-surface and a dark-surface shade: one value
-# can't clear the contrast thresholds on both. Status icons need 3:1 against
-# the window; link-like text needs 4.5:1. Measured on #f3f3f3 / #2b2d31.
-_OK_GREEN = {"light": "#1a7f37", "dark": "#2e9e57"}  # 4.58 / 4.04
+# can't clear the contrast thresholds on both. Status icons and join highlights
+# need 3:1 against the window. Measured on #eaeaea / #1c1d33.
+_OK_GREEN = {"light": "#1a7f37", "dark": "#2e9e57"}  # 4.22 / 4.83
 
 
-_ERR_ORANGE = {"light": "#b4540a", "dark": "#d9822b"}  # 4.49 / 4.72
+_ERR_ORANGE = {"light": "#b4540a", "dark": "#d9822b"}  # 4.14 / 5.64
 
 
-_LINK = {"light": "#0a58ca", "dark": "#6aa7ff"}  # 5.80 / 5.64
+# Brand tertiary blue on paper; the light teal from the same palette on steel
+# blue, where the darker blue drops below 4.5:1.
+_LINK = {"light": "#0f6daa", "dark": "#9de0db"}  # 4.61 / 10.2
+
+
+_BRAND_FONT = "Segoe UI"  # the brand guidelines' approved system font
+
+
+def apply_brand_font(app) -> None:
+    """Use the brand's system font, keeping the user's text size."""
+    font = app.font()
+    font.setFamily(_BRAND_FONT)
+    app.setFont(font)
 
 
 def _surface(widget) -> str:
@@ -209,7 +229,8 @@ class AppStyle(QProxyStyle):
         painter.restore()
 
 
-_BORDER_DARK, _BORDER_LIGHT = "#7a7e86", "#8a8a8a"  # 3.39:1 / 3.11:1 on the window
+# 5.17:1 on steel blue; 3.40:1 on light concrete.
+_BORDER_DARK, _BORDER_LIGHT = "#8b8fa6", "#7a7d8c"
 
 
 def _control_border_hex(widget) -> str:
@@ -229,46 +250,53 @@ def _plural(n: int, word: str) -> str:
 
 
 def _dark_palette() -> QPalette:
-    """A Fusion-style dark palette used when the system is in dark mode."""
+    """The brand's dark palette: steel blue surfaces, concrete text."""
     p = QPalette()
-    window = QColor(0x2B, 0x2D, 0x31)
-    base = QColor(0x1E, 0x1F, 0x22)
-    text = QColor(0xE6, 0xE6, 0xE6)
-    disabled = QColor(0x80, 0x84, 0x8C)
+    window = QColor(_BRAND_STEEL)
+    base = QColor(0x14, 0x15, 0x26)
+    text = QColor(_BRAND_LIGHT_CONCRETE)
+    disabled = QColor(0x8A, 0x8F, 0xA8)
     p.setColor(QPalette.Window, window)
     p.setColor(QPalette.WindowText, text)
     p.setColor(QPalette.Base, base)
-    p.setColor(QPalette.AlternateBase, window)
+    p.setColor(QPalette.AlternateBase, QColor(0x24, 0x26, 0x3F))
     p.setColor(QPalette.ToolTipBase, window)
     p.setColor(QPalette.ToolTipText, text)
     p.setColor(QPalette.Text, text)
     p.setColor(QPalette.Button, window)
     p.setColor(QPalette.ButtonText, text)
-    p.setColor(QPalette.BrightText, QColor(0xFF, 0x6B, 0x6B))
-    p.setColor(QPalette.Link, QColor(_LINK["dark"]))  # 5.6:1
+    p.setColor(QPalette.BrightText, QColor(0xFF, 0x6B, 0x7A))
+    p.setColor(QPalette.Link, QColor(_LINK["dark"]))
     p.setColor(QPalette.Highlight, QColor(_ACCENT_FILL))
     p.setColor(QPalette.HighlightedText, QColor(0xFF, 0xFF, 0xFF))
-    p.setColor(QPalette.PlaceholderText, QColor(0x90, 0x94, 0x9C))  # 5.4:1 on Base
-    p.setColor(QPalette.Mid, QColor(0x4A, 0x4D, 0x54))
+    if hasattr(QPalette, "Accent"):  # Qt 6.6+
+        p.setColor(QPalette.Accent, QColor(_ACCENT))
+    p.setColor(QPalette.PlaceholderText, QColor(_BRAND_CONCRETE))
+    p.setColor(QPalette.Mid, QColor(0x4A, 0x4D, 0x68))
     for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
         p.setColor(QPalette.Disabled, role, disabled)
     return p
 
 
 def _light_palette(app) -> QPalette:
-    """The style's light palette, with today's Windows window grey.
-
-    The Windows style's standard palette still uses the classic #d4d0c8 grey,
-    which reads dated next to white panels; #f3f3f3 matches Windows 11.
-    """
+    """The brand's light palette: light-concrete chrome, white paper."""
     p = app.style().standardPalette()
-    for role in (QPalette.Window, QPalette.Button, QPalette.AlternateBase):
-        p.setColor(role, QColor(0xF3, 0xF3, 0xF3))
+    p.setColor(QPalette.Window, QColor(_BRAND_LIGHT_CONCRETE))
+    p.setColor(QPalette.Button, QColor(_BRAND_LIGHT_CONCRETE))
+    p.setColor(QPalette.AlternateBase, QColor(_BRAND_BEIGE))
+    p.setColor(QPalette.WindowText, QColor(_BRAND_STEEL))
+    p.setColor(QPalette.Text, QColor(_BRAND_STEEL))
+    p.setColor(QPalette.ButtonText, QColor(_BRAND_STEEL))
+    p.setColor(QPalette.Mid, QColor(_BRAND_CONCRETE))
     p.setColor(QPalette.Link, QColor(_LINK["light"]))
+    p.setColor(QPalette.Highlight, QColor(_ACCENT_FILL))
+    p.setColor(QPalette.HighlightedText, QColor(0xFF, 0xFF, 0xFF))
+    if hasattr(QPalette, "Accent"):  # Qt 6.6+
+        p.setColor(QPalette.Accent, QColor(_ACCENT))
     # Disabled inputs (the empty table list) otherwise fall back to the old
     # beige; keep them a quiet off-white.
     p.setColor(QPalette.Disabled, QPalette.Base, QColor(0xF8, 0xF8, 0xF8))
-    p.setColor(QPalette.PlaceholderText, QColor(0x6B, 0x6B, 0x6B))  # 5.3:1 on white
+    p.setColor(QPalette.PlaceholderText, QColor(0x5F, 0x64, 0x70))  # 6.5:1 on white
     return p
 
 
